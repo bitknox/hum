@@ -1,0 +1,545 @@
+//! `hum __snapshot DIR`: draws the real UI with demo data into HTML files, in
+//! the Frieren palette, so the design can be checked without a terminal.
+
+use crate::app::{App, PageKey, PlayState};
+use crate::config::Config;
+use crate::model::{Collection, CollectionKind, Row, Source, Track};
+use crate::queue::Repeat;
+use crate::theme::Theme;
+use anyhow::Result;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
+use ratatui::style::{Color, Modifier};
+use std::path::Path;
+
+const SONGS: &[(&str, &str, &str, &str, char)] = &[
+    ("Teardrop", "Massive Attack", "Mezzanine", "5:29", 'Y'),
+    ("Hyperballad", "Björk", "Post", "5:21", 'Y'),
+    ("Roygbiv", "Boards of Canada", "Music Has the Right to Children", "2:31", 'S'),
+    ("Archangel", "Burial", "Untrue", "3:58", 'Y'),
+    ("Svefn-g-englar", "Sigur Rós", "Ágætis byrjun", "10:04", 'S'),
+    ("Intro", "The xx", "xx", "2:07", 'Y'),
+    ("Midnight City", "M83", "Hurry Up, We're Dreaming", "4:03", 'S'),
+    ("Windowlicker", "Aphex Twin", "Windowlicker", "6:07", 'Y'),
+    ("Glósóli", "Sigur Rós", "Takk...", "6:15", 'S'),
+    ("Strobe", "deadmau5", "For Lack of a Better Name", "10:37", 'Y'),
+    ("Everything In Its Right Place", "Radiohead", "Kid A", "4:11", 'Y'),
+    ("Kerala", "Bonobo", "Migration", "4:08", 'S'),
+    ("Holocene", "Bon Iver", "Bon Iver, Bon Iver", "5:36", 'S'),
+    ("Two Weeks", "Grizzly Bear", "Veckatimest", "4:03", 'Y'),
+    ("Cherry-coloured Funk", "Cocteau Twins", "Heaven or Las Vegas", "3:12", 'Y'),
+    ("Pyramid Song", "Radiohead", "Amnesiac", "4:49", 'Y'),
+    ("Unfinished Sympathy", "Massive Attack", "Blue Lines", "5:08", 'Y'),
+    ("Avril 14th", "Aphex Twin", "Drukqs", "2:05", 'Y'),
+    ("Hoppípolla", "Sigur Rós", "Takk...", "4:28", 'S'),
+    ("Nude", "Radiohead", "In Rainbows", "4:15", 'Y'),
+    ("Re: Stacks", "Bon Iver", "For Emma, Forever Ago", "6:41", 'S'),
+    ("Lua", "Bright Eyes", "I'm Wide Awake, It's Morning", "4:31", 'Y'),
+    ("Night Owl", "Galimatias", "Renaissance", "4:16", 'Y'),
+    ("Says", "Nils Frahm", "Spaces", "8:18", 'S'),
+    ("An Ending (Ascent)", "Brian Eno", "Apollo", "4:26", 'Y'),
+    ("Retrograde", "James Blake", "Overgrown", "3:43", 'Y'),
+    ("Pink + White", "Frank Ocean", "Blonde", "3:04", 'S'),
+    ("Opus", "Eric Prydz", "Opus", "9:03", 'S'),
+    ("Gooey", "Glass Animals", "Zaba", "4:49", 'S'),
+    ("Odessa", "Caribou", "Swim", "5:21", 'Y'),
+    ("Innerbloom", "RÜFÜS DU SOL", "Bloom", "9:38", 'S'),
+    ("Porcelain", "Moby", "Play", "4:01", 'Y'),
+    ("Atlas", "Battles", "Mirrored", "7:08", 'Y'),
+    ("Plainsong", "The Cure", "Disintegration", "5:12", 'S'),
+    ("Electric Feel", "MGMT", "Oracular Spectacular", "3:49", 'S'),
+];
+
+fn tracks(src: Option<Source>) -> Vec<Track> {
+    SONGS
+        .iter()
+        .enumerate()
+        .map(|(i, (title, artist, album, time, s))| {
+            let (m, sec) = time.split_once(':').unwrap();
+            let ms = (m.parse::<u64>().unwrap() * 60 + sec.parse::<u64>().unwrap()) * 1000;
+            Track {
+                source: src.unwrap_or(if *s == 'Y' { Source::YouTube } else { Source::Spotify }),
+                id: format!("demo{i}"),
+                title: title.to_string(),
+                artist: artist.to_string(),
+                album: album.to_string(),
+                duration_ms: Some(ms),
+                art: None,
+            }
+        })
+        .collect()
+}
+
+/// A stand-in cover, so the colour picked from it can be checked.
+fn demo_cover() -> image::DynamicImage {
+    let img = image::RgbImage::from_fn(64, 64, |x, y| {
+        let (dx, dy) = (x as f32 - 40.0, y as f32 - 37.0);
+        if dx * dx + dy * dy < 140.0 {
+            image::Rgb([236, 170, 96])
+        } else if y > 45 {
+            image::Rgb([120, 96, 72])
+        } else {
+            image::Rgb([20 + y as u8, 40 + y as u8, 60 + y as u8])
+        }
+    });
+    image::DynamicImage::ImageRgb8(img)
+}
+
+fn base_app() -> Result<App> {
+    let mut cfg: Config = toml::from_str("")?;
+    cfg.youtube.enabled = true;
+    cfg.spotify.enabled = true;
+    cfg.volume = 70;
+    let theme = Theme::new(false, &cfg.colors);
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(cfg, theme, false, None, tx);
+    app.art_color = Some(crate::app::cover_color(&demo_cover(), false));
+    for (key, n) in [
+        (PageKey::Liked(Source::YouTube), 1204),
+        (PageKey::Playlists(Source::YouTube), 38),
+        (PageKey::Albums(Source::YouTube), 112),
+        (PageKey::Liked(Source::Spotify), 862),
+        (PageKey::Playlists(Source::Spotify), 21),
+        (PageKey::Albums(Source::Spotify), 64),
+    ] {
+        let src = key.source();
+        let mut rows: Vec<Row> = tracks(src).into_iter().map(Row::Track).collect();
+        // Pad to the real count so the counts and "4 of 1,204" read true.
+        let all = rows.clone();
+        while rows.len() < n {
+            rows.push(all[rows.len() % all.len()].clone());
+        }
+        rows.truncate(n);
+        app.demo_page(key, rows);
+    }
+    app.demo_page(PageKey::ForYou(Source::Spotify), made_for_you());
+    app.queue.replace(tracks(None)[..12].to_vec(), 0);
+    Ok(app)
+}
+
+fn made_for_you() -> Vec<Row> {
+    let list = |title: &str, sub: &str| {
+        Row::Collection(Collection {
+            source: Source::Spotify,
+            kind: CollectionKind::Playlist,
+            id: title.to_lowercase().replace(' ', ""),
+            title: title.into(),
+            subtitle: sub.into(),
+            artist: None,
+            art: None,
+            spotify_uri: None,
+        })
+    };
+    vec![
+        Row::Header("Your top mixes".into()),
+        list("DJ", "Your personal DJ, picking songs and talking you through them"),
+        list("Daily Mix 1", "Mili, Kerusu, Hatsune Miku and more"),
+        list("Daily Mix 2", "Nujabes, Uyama Hiroto, Fat Jon and more"),
+        list("On Repeat", "Songs you love right now"),
+        Row::Note(String::new()),
+        Row::Header("Discover picks for you".into()),
+        list(
+            "Discover Weekly",
+            "Your weekly mixtape of fresh music. Enjoy new music and deep cuts picked for you. Updates every Monday.",
+        ),
+        list(
+            "Release Radar",
+            "Catch all the latest music from artists you follow, plus new singles picked for you. Updates every Friday.",
+        ),
+    ]
+}
+
+fn playing(app: &mut App, idx: usize, state: PlayState, pos_ms: u64) {
+    app.queue.current = Some(idx);
+    app.now.state = state;
+    app.now.source = app.queue.current().map(|t| t.source);
+    app.set_pos(pos_ms);
+}
+
+fn render(app: &mut App, w: u16, h: u16) -> Result<Buffer> {
+    let mut term = Terminal::new(TestBackend::new(w, h))?;
+    term.draw(|f| crate::ui::draw(f, app))?;
+    Ok(term.backend().buffer().clone())
+}
+
+const ANSI: [&str; 16] = [
+    "#1c2430", "#e5736a", "#8fd0a8", "#d9b97a", "#82a2ec", "#a993e0", "#8cc8d8", "#c3cad8", "#5a6678", "#ec8a80",
+    "#b0e0c2", "#e8cf9c", "#a4bcf2", "#c3b2ec", "#b0dce6", "#e6e9ee",
+];
+const FG: &str = "#e6e9ee";
+const BG: &str = "#0d121a";
+
+fn css(c: Color) -> String {
+    let i = match c {
+        Color::Reset => return FG.into(),
+        Color::Rgb(r, g, b) => return format!("#{r:02x}{g:02x}{b:02x}"),
+        Color::Black => 0,
+        Color::Red => 1,
+        Color::Green => 2,
+        Color::Yellow => 3,
+        Color::Blue => 4,
+        Color::Magenta => 5,
+        Color::Cyan => 6,
+        Color::Gray => 7,
+        Color::DarkGray => 8,
+        Color::LightRed => 9,
+        Color::LightGreen => 10,
+        Color::LightYellow => 11,
+        Color::LightBlue => 12,
+        Color::LightMagenta => 13,
+        Color::LightCyan => 14,
+        Color::White => 15,
+        Color::Indexed(n) if n < 16 => n as usize,
+        _ => return FG.into(),
+    };
+    ANSI[i].into()
+}
+
+fn html(buf: &Buffer, art: Option<ratatui::layout::Rect>, title: &str) -> String {
+    html_with(buf, art, None, false, title)
+}
+
+fn html_with(
+    buf: &Buffer,
+    art: Option<ratatui::layout::Rect>,
+    cover: Option<&Path>,
+    framed: bool,
+    title: &str,
+) -> String {
+    let a = buf.area;
+    let mut rows = String::new();
+    for y in 0..a.height {
+        rows.push_str("<div>");
+        for x in 0..a.width {
+            let c = &buf[(x, y)];
+            let sym = c.symbol();
+            if sym.is_empty() {
+                continue;
+            }
+            let mut style = format!("color:{}", css(c.fg));
+            if c.modifier.contains(Modifier::BOLD) {
+                style.push_str(";font-weight:700");
+            }
+            if c.modifier.contains(Modifier::DIM) {
+                style.push_str(";opacity:.5");
+            }
+            if c.modifier.contains(Modifier::ITALIC) {
+                style.push_str(";font-style:italic");
+            }
+            if c.modifier.contains(Modifier::UNDERLINED) {
+                style.push_str(";text-decoration:underline;text-underline-offset:4px");
+            }
+            let esc = match sym {
+                "<" => "&lt;",
+                ">" => "&gt;",
+                "&" => "&amp;",
+                s => s,
+            };
+            rows.push_str(&format!("<span style=\"{style}\">{esc}</span>"));
+        }
+        rows.push_str("</div>");
+    }
+    let cover = art
+        .map(|r| {
+            let place = format!(
+                "left:calc({}ch + 20px);top:{}px;width:{}ch;height:{}px",
+                r.x,
+                20 + r.y as u32 * 18,
+                r.width,
+                r.height as u32 * 18
+            );
+            match cover {
+                Some(p) => format!("<img class=art src=\"file://{}\" style=\"{place};object-fit:cover\">", p.display()),
+                None => format!("<div class=art style=\"{place}\"></div>"),
+            }
+        })
+        .unwrap_or_default();
+    // The README's screens sit in a window, like a terminal on a desktop.
+    let (frame_css, open, close) = if framed {
+        (
+            ".w{display:inline-block;margin:28px;border-radius:12px;overflow:hidden;background:#0d121a;box-shadow:0 0 0 1px #ffffff1f,0 18px 50px #0009}
+.bar{height:30px;display:flex;align-items:center;gap:8px;padding:0 14px;background:#0d121a;font:13px system-ui;color:#8a93a3}
+.bar i{width:12px;height:12px;border-radius:50%;display:inline-block}
+.bar b{font-weight:600;margin-left:10px}
+body{background:transparent!important}",
+            "<div class=w><div class=bar><i style=background:#ff5f57></i><i style=background:#febc2e></i><i style=background:#28c840></i><b>hum</b></div>",
+            "</div>",
+        )
+    } else {
+        ("", "", "")
+    };
+    format!(
+        "<!doctype html><meta charset=utf-8><title>{title}</title><style>
+body{{margin:0;background:#222}}
+.t{{position:relative;display:inline-block;padding:20px;background:{BG};font:14px/18px 'JetBrains Mono',Menlo,monospace;font-variant-ligatures:none;white-space:pre}}
+.t div{{height:18px}} .t span{{display:inline-block;width:1ch;text-align:center}}
+.art{{position:absolute;background:radial-gradient(circle at 62% 58%,#f6d7a7 0,#e2a25c 14%,transparent 24%),linear-gradient(#0f1c2b,#2f5d73 62%,#e2a25c)}}
+{frame_css}</style>{open}<div class=t>{rows}{cover}</div>{close}"
+    )
+}
+
+pub fn run(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let _guard = rt.enter();
+    let mut shots: Vec<(String, Buffer, Option<ratatui::layout::Rect>)> = Vec::new();
+    let mut shot = |name: &str, app: &mut App, w: u16, h: u16| -> Result<()> {
+        let b = render(app, w, h)?;
+        shots.push((name.to_string(), b, app.art_rect));
+        Ok(())
+    };
+
+    let mut app = base_app()?;
+    app.demo_open(PageKey::Liked(Source::YouTube), 3);
+    playing(&mut app, 0, PlayState::Playing, 112_000);
+    app.queue.shuffle = true;
+    app.queue.repeat = Repeat::All;
+    shot("library-120x30", &mut app, 120, 30)?;
+    shot("library-160x42", &mut app, 160, 42)?;
+    shot("library-100x26", &mut app, 100, 26)?;
+    app.full = true;
+    shot("full-120x30", &mut app, 120, 30)?;
+    app.full = false;
+
+    let mut app = base_app()?;
+    app.demo_open(PageKey::Liked(Source::Spotify), 4);
+    playing(&mut app, 4, PlayState::Paused, 438_000);
+    app.queue.repeat = Repeat::One;
+    shot("narrow-80x24", &mut app, 80, 24)?;
+    app.demo_open(PageKey::Queue, 4);
+    shot("queue-120x30", &mut app, 120, 30)?;
+    app.help = true;
+    shot("help-120x30", &mut app, 120, 30)?;
+    app.help = false;
+    app.demo_open(PageKey::Settings, 0);
+    shot("settings-120x30", &mut app, 120, 30)?;
+    app.demo_open(PageKey::ForYou(Source::Spotify), 1);
+    shot("foryou-120x30", &mut app, 120, 30)?;
+    let sp = tracks(Some(Source::Spotify));
+    app.now.context = Some("Discover Weekly".into());
+    app.now.context_track = sp.first().cloned();
+    app.now.source = Some(Source::Spotify);
+    app.now.state = PlayState::Playing;
+    app.sp_upcoming = sp[1..].to_vec();
+    app.sync_queue_page();
+    app.demo_open(PageKey::Queue, 3);
+    shot("spotify-queue-120x30", &mut app, 120, 30)?;
+
+    let mut app = base_app()?;
+    app.demo_open(PageKey::Liked(Source::YouTube), 0);
+    shot("idle-120x30", &mut app, 120, 30)?;
+    shot("idle-80x24", &mut app, 80, 24)?;
+
+    let mut index = String::from(
+        "<!doctype html><meta charset=utf-8><body style='background:#222;font:13px system-ui;color:#999'>",
+    );
+    for (name, buf, art) in &shots {
+        std::fs::write(dir.join(format!("{name}.html")), html(buf, *art, name))?;
+        index.push_str(&format!(
+            "<p>{name}</p><iframe src='{name}.html' style='border:0;width:{}px;height:{}px'></iframe>",
+            buf.area.width as u32 * 9 + 60,
+            buf.area.height as u32 * 18 + 50
+        ));
+    }
+    std::fs::write(dir.join("index.html"), index)?;
+    println!("{} screens in {}", shots.len(), dir.display());
+    Ok(())
+}
+
+/// File name for an album's cover in the cache.
+fn cover_name(artist: &str, album: &str) -> String {
+    let slug: String =
+        format!("{artist} {album}").to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
+    format!("{}.jpg", slug.split('-').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("-"))
+}
+
+/// Each album's cover, from Apple's public iTunes Search API, fetched once
+/// into `cache`. Missing ones are left out.
+async fn fetch_covers(cache: &Path) -> Result<()> {
+    std::fs::create_dir_all(cache)?;
+    let http = reqwest::Client::builder().user_agent("hum-readme-shots").build()?;
+    let mut seen = std::collections::HashSet::new();
+    for (_, artist, album, _, _) in SONGS {
+        let file = cache.join(cover_name(artist, album));
+        if !seen.insert(file.clone()) || file.exists() {
+            continue;
+        }
+        let term: String = url::form_urlencoded::byte_serialize(format!("{artist} {album}").as_bytes()).collect();
+        let res: serde_json::Value = http
+            .get(format!("https://itunes.apple.com/search?term={term}&entity=album&limit=5"))
+            .send()
+            .await?
+            .json()
+            .await?;
+        let hits = res["results"].as_array().cloned().unwrap_or_default();
+        let norm = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+        let best = hits
+            .iter()
+            .find(|h| norm(h["collectionName"].as_str().unwrap_or("")).starts_with(&norm(album)))
+            .or(hits.first());
+        let Some(url) = best.and_then(|h| h["artworkUrl100"].as_str()) else {
+            eprintln!("no cover for {artist} · {album}");
+            continue;
+        };
+        let bytes = http.get(url.replace("100x100bb", "600x600bb")).send().await?.error_for_status()?.bytes().await?;
+        std::fs::write(&file, &bytes)?;
+        println!("cover: {artist} · {album}");
+    }
+    Ok(())
+}
+
+/// The README's screens: the real UI, real songs and their real covers.
+pub fn run_real(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let dir = dir.canonicalize()?;
+    let covers = dir.join("covers");
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    rt.block_on(fetch_covers(&covers))?;
+    let _guard = rt.enter();
+    let cover_of = |t: &Track| {
+        let p = covers.join(cover_name(&t.artist, &t.album));
+        p.exists().then_some(p)
+    };
+    let with_covers = |mut app: App, idx: usize| -> App {
+        let t = app.queue.tracks.get(idx).cloned();
+        if let Some(img) = t.as_ref().and_then(&cover_of).and_then(|p| image::open(p).ok()) {
+            app.art_color = Some(crate::app::cover_color(&img, false));
+        }
+        app
+    };
+    let mut shots: Vec<(String, Buffer, Option<ratatui::layout::Rect>, Option<std::path::PathBuf>)> = Vec::new();
+    let mut shot = |name: &str, app: &mut App, w: u16, h: u16| -> Result<()> {
+        let b = render(app, w, h)?;
+        let cover = app.queue.current().and_then(&cover_of);
+        shots.push((name.to_string(), b, app.art_rect, cover));
+        Ok(())
+    };
+
+    // Playing from Spotify's liked songs, on a wide terminal.
+    let mut app = base_app()?;
+    app.queue.replace(tracks(Some(Source::Spotify)), 0);
+    let mut app = with_covers(app, 0);
+    app.demo_open(PageKey::Liked(Source::Spotify), 6);
+    playing(&mut app, 0, PlayState::Playing, 131_000);
+    app.queue.shuffle = true;
+    shot("hero", &mut app, 150, 40)?;
+
+    // Now playing, full screen in the cover's colour.
+    let mut app = base_app()?;
+    app.queue.replace(tracks(None), 10);
+    let mut app = with_covers(app, 10);
+    playing(&mut app, 10, PlayState::Playing, 97_000);
+    app.full = true;
+    shot("now-playing", &mut app, 120, 34)?;
+
+    // Made For You, with the queue playing from YouTube Music.
+    let mut app = base_app()?;
+    app.queue.replace(tracks(None), 14);
+    let mut app = with_covers(app, 14);
+    playing(&mut app, 14, PlayState::Playing, 64_000);
+    app.demo_open(PageKey::ForYou(Source::Spotify), 2);
+    shot("made-for-you", &mut app, 120, 30)?;
+
+    // A narrow terminal: the player becomes a strip.
+    let mut app = base_app()?;
+    app.queue.replace(tracks(None), 4);
+    let mut app = with_covers(app, 4);
+    playing(&mut app, 4, PlayState::Paused, 254_000);
+    app.demo_open(PageKey::Queue, 4);
+    shot("narrow", &mut app, 84, 26)?;
+
+    let mut sizes = String::new();
+    for (name, buf, art, cover) in &shots {
+        std::fs::write(dir.join(format!("{name}.html")), html_with(buf, *art, cover.as_deref(), true, name))?;
+        // Window size for the screenshot: the cells plus padding, frame and margin.
+        let (w, h) = (buf.area.width as f32 * 8.43 + 40.0 + 56.0, buf.area.height as u32 * 18 + 40 + 30 + 56);
+        sizes.push_str(&format!("{name} {} {h}\n", w.ceil() as u32));
+    }
+    std::fs::write(dir.join("sizes.txt"), sizes)?;
+    println!("{} screens in {}", shots.len(), dir.display());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent};
+
+    fn press(app: &mut App, code: KeyCode) {
+        app.on_key(KeyEvent::from(code));
+    }
+
+    /// Columns of the tab row (y = 1 in the wide layout) that are underlined.
+    fn underline(app: &mut App) -> Vec<u16> {
+        let b = render(app, 120, 30).unwrap();
+        let y = (0..b.area.height)
+            .find(|&y| (0..b.area.width).any(|x| b[(x, y)].modifier.contains(ratatui::style::Modifier::UNDERLINED)))
+            .unwrap();
+        (0..b.area.width).filter(|&x| b[(x, y)].modifier.contains(ratatui::style::Modifier::UNDERLINED)).collect()
+    }
+
+    #[test]
+    fn the_tab_underline_glides_and_lands() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        app.demo_open(PageKey::Queue, 0);
+        let queue = underline(&mut app);
+        assert_eq!(queue.len(), "Queue".len());
+        press(&mut app, KeyCode::Right);
+        let start = underline(&mut app);
+        assert_eq!(start, queue, "the line starts where it was");
+        assert!(app.moving());
+        std::thread::sleep(crate::motion::SLIDE / 3);
+        let mid = underline(&mut app);
+        assert!(mid[0] > queue[0], "the line is on its way: {mid:?}");
+        std::thread::sleep(crate::motion::SLIDE);
+        let end = underline(&mut app);
+        assert_eq!(end.len(), "Search".len(), "it lands under Search: {end:?}");
+        assert!(!app.moving());
+        // With motion off it jumps.
+        app.cfg.motion = false;
+        press(&mut app, KeyCode::Left);
+        assert_eq!(underline(&mut app), queue);
+    }
+
+    #[test]
+    fn arrows_walk_every_place_and_never_get_stuck() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        let chill = PageKey::Collection(Source::Spotify, "chill".into());
+        app.demo_page(chill.clone(), tracks(None).into_iter().map(Row::Track).collect());
+
+        // Inside a playlist, → leaves it for the next place.
+        app.demo_open(PageKey::Playlists(Source::Spotify), 0);
+        app.stack.push(chill.clone());
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.stack, vec![PageKey::Albums(Source::Spotify)]);
+        // ← comes back into the playlist you left.
+        press(&mut app, KeyCode::Left);
+        assert_eq!(app.stack, vec![PageKey::Playlists(Source::Spotify), chill.clone()]);
+        // Esc goes up to the list of playlists.
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.stack, vec![PageKey::Playlists(Source::Spotify)]);
+
+        // Settings doesn't hold on to the arrows, even on a choice row.
+        app.demo_open(PageKey::Settings, 0);
+        press(&mut app, KeyCode::Left);
+        assert_eq!(app.stack, vec![PageKey::Albums(Source::Spotify)]);
+
+        // From the start, → visits every place in order.
+        app.demo_open(PageKey::Queue, 0);
+        let mut seen = vec![app.stack[0].clone()];
+        for _ in 0..12 {
+            press(&mut app, KeyCode::Right);
+            if seen.last() != Some(&app.stack[0]) {
+                seen.push(app.stack[0].clone());
+            }
+        }
+        assert_eq!(seen.first(), Some(&PageKey::Queue));
+        assert_eq!(seen.last(), Some(&PageKey::Settings));
+        assert_eq!(seen.len(), 10, "{seen:?}");
+    }
+}

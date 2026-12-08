@@ -1,0 +1,208 @@
+//! ~/.config/hum/config.toml plus the files hum keeps in ~/.local/share/hum.
+
+use anyhow::{Context, Result};
+use serde::Deserialize;
+use std::path::PathBuf;
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub youtube: YouTubeConfig,
+    pub spotify: SpotifyConfig,
+    /// 0-100
+    pub volume: u8,
+    /// "auto" asks the terminal for its background colour; "dark" or "light" skips that.
+    pub theme: String,
+    /// Scroll titles that don't fit, instead of cutting them short.
+    pub scroll_text: bool,
+    /// Small movements, like the tab underline gliding. Off makes them jump.
+    pub motion: bool,
+    /// Override a colour role with an ANSI slot (0-255) or "#rrggbb":
+    /// accent, live, secondary, chrome, youtube, spotify, ok, warn, error.
+    pub colors: std::collections::HashMap<String, toml::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct YouTubeConfig {
+    pub enabled: bool,
+    /// Netscape cookies file. Defaults to ~/.local/share/hum/youtube-cookies.txt,
+    /// which `hum login youtube` writes.
+    pub cookies: Option<PathBuf>,
+    /// yt-dlp format for playback. 141 is the 256k AAC stream Premium unlocks.
+    pub format: String,
+    /// Extra yt-dlp options passed through mpv, e.g. "remote-components=ejs:github".
+    pub ytdl_options: Option<String>,
+    /// The browser hum copies your YouTube sign-in from.
+    pub browser: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct SpotifyConfig {
+    pub enabled: bool,
+    /// Path to the Soloist binary. Defaults to the one `hum soloist download` fetches.
+    pub soloist: Option<PathBuf>,
+    /// Name the Soloist device shows in Spotify's device picker.
+    pub device_name: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            youtube: Default::default(),
+            spotify: Default::default(),
+            volume: 70,
+            theme: "auto".into(),
+            scroll_text: true,
+            motion: true,
+            colors: Default::default(),
+        }
+    }
+}
+
+impl Default for YouTubeConfig {
+    fn default() -> Self {
+        Self { enabled: true, cookies: None, format: "141/bestaudio".into(), ytdl_options: None, browser: None }
+    }
+}
+
+impl Default for SpotifyConfig {
+    fn default() -> Self {
+        Self { enabled: true, soloist: None, device_name: "hum".into() }
+    }
+}
+
+fn home() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn config_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config")).join("hum")
+}
+
+pub fn data_dir() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/share")).join("hum")
+}
+
+pub fn config_path() -> PathBuf {
+    config_dir().join("config.toml")
+}
+
+impl Config {
+    pub fn load() -> Result<Self> {
+        let path = config_path();
+        if !path.exists() {
+            return Ok(Config::default());
+        }
+        let text = std::fs::read_to_string(&path)?;
+        toml::from_str(&text).with_context(|| format!("reading {}", path.display()))
+    }
+
+    pub fn cookies_path(&self) -> PathBuf {
+        self.youtube.cookies.clone().unwrap_or_else(|| data_dir().join("youtube-cookies.txt"))
+    }
+
+    pub fn soloist_path(&self) -> PathBuf {
+        let name = format!("soloist{}", std::env::consts::EXE_SUFFIX);
+        self.spotify.soloist.clone().unwrap_or_else(|| data_dir().join("soloist-bin").join(name))
+    }
+}
+
+pub fn soloist_data_dir() -> PathBuf {
+    data_dir().join("soloist")
+}
+
+pub fn soloist_cache_dir() -> PathBuf {
+    dirs::cache_dir().unwrap_or_else(|| home().join("Library/Caches")).join("hum/soloist")
+}
+
+/// Set one value in config.toml, keeping the rest of the file (comments
+/// included) as it is. `path` is the table path, e.g. ["spotify", "device_name"].
+pub fn save(path: &[&str], value: impl Into<toml_edit::Value>) -> Result<()> {
+    let file = config_path();
+    let text = std::fs::read_to_string(&file).unwrap_or_else(|_| EXAMPLE_CONFIG.to_string());
+    let mut doc: toml_edit::DocumentMut = text.parse().with_context(|| format!("reading {}", file.display()))?;
+    let (last, tables) = path.split_last().context("empty config path")?;
+    let mut table = doc.as_table_mut();
+    for name in tables {
+        table = table
+            .entry(name)
+            .or_insert_with(toml_edit::table)
+            .as_table_mut()
+            .with_context(|| format!("[{name}] in the config isn't a table"))?;
+    }
+    let mut value: toml_edit::Value = value.into();
+    match table.get_mut(last).and_then(|i| i.as_value_mut()) {
+        Some(old) => {
+            // Keep the comment after the old value.
+            *value.decor_mut() = old.decor().clone();
+            *old = value;
+        }
+        None => {
+            table.insert(last, toml_edit::Item::Value(value));
+        }
+    }
+    write_private(&file, doc.to_string().as_bytes())
+}
+
+/// Write a file only the current user can read.
+pub fn write_private(path: &std::path::Path, contents: &[u8]) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+    f.write_all(contents)?;
+    drop(f);
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+pub const EXAMPLE_CONFIG: &str = r##"# hum configuration
+
+volume = 70
+theme = "auto"                    # auto, dark or light
+scroll_text = true                # scroll titles that don't fit
+motion = true                     # small movements, like the tab underline gliding
+
+# [colors]                        # ANSI slot (0-255) or "#rrggbb" per role
+# accent = 4
+# live = 6
+
+[youtube]
+enabled = true
+# format = "141/bestaudio"        # 141 = 256k AAC, Premium only
+# ytdl_options = ""               # extra yt-dlp options, comma separated key=value
+
+[spotify]
+enabled = true
+# Sign in with `hum login spotify` or in Settings.
+device_name = "hum"
+# soloist = "/path/to/soloist"    # defaults to the one `hum soloist download` fetches
+"##;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn save_keeps_comments_and_adds_missing_keys() {
+        let dir = std::env::temp_dir().join(format!("hum-cfg-test-{}", std::process::id()));
+        // SAFETY: tests in this module are the only ones touching this variable.
+        unsafe { std::env::set_var("XDG_CONFIG_HOME", &dir) };
+        let _ = std::fs::remove_dir_all(&dir);
+        super::save(&["spotify", "device_name"], "abc123").unwrap();
+        super::save(&["theme"], "dark").unwrap();
+        super::save(&["youtube", "browser"], "zen").unwrap();
+        let text = std::fs::read_to_string(super::config_path()).unwrap();
+        assert!(text.contains("device_name = \"abc123\""));
+        assert!(text.contains("theme = \"dark\"                    # auto, dark or light"));
+        assert!(text.contains("browser = \"zen\""));
+        assert!(text.contains("# Sign in with `hum login spotify`"));
+        let cfg: super::Config = toml::from_str(&text).unwrap();
+        assert_eq!(cfg.spotify.device_name, "abc123");
+        assert_eq!(cfg.youtube.browser.as_deref(), Some("zen"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

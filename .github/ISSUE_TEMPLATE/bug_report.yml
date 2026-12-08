@@ -1,0 +1,48 @@
+name: Bug report
+description: Something in hum doesn't work.
+title: "Bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. This is a public page: never paste cookies, tokens, API keys or the contents of `credentials.json`, not even expired ones.
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: What happened
+      description: What you expected, and what you saw instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps
+      description: What you did, in order, so it can be repeated.
+      placeholder: |
+        1. Open the Spotify tab
+        2. Choose ...
+  - type: dropdown
+    id: service
+    attributes:
+      label: Service
+      options:
+        - YouTube Music
+        - Spotify
+        - Both
+        - Neither
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: hum doctor
+      description: The output of `hum doctor`. It lists versions, what is set up, your Spotify display name and paths in your home folder. Read it before you submit and remove anything you'd rather not share.
+      render: text
+  - type: input
+    id: terminal
+    attributes:
+      label: Terminal and system
+      placeholder: Ghostty 1.3 on macOS 27
+    validations:
+      required: true

@@ -1,0 +1,1153 @@
+//! Drawing, straight onto ratatui's buffer, following the hum design system:
+//! ANSI roles, no boxes, and the album art as the one large picture.
+
+use crate::app::{App, PageKey, PlayState, Tab, library_keys, list_label};
+use crate::model::{Row, Source, Track, fmt_duration};
+use crate::player::Kind;
+use crate::queue::Repeat;
+use crate::settings::{self, Line, Tone};
+use crate::theme::Theme;
+use ratatui::Frame;
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Position, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::widgets::Clear;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+fn width(s: &str) -> u16 {
+    UnicodeWidthStr::width(s) as u16
+}
+
+/// Cut `s` to `n` columns, ending in "…" when it doesn't fit.
+fn trunc(s: &str, n: u16) -> String {
+    let n = n as usize;
+    if n == 0 {
+        return String::new();
+    }
+    if UnicodeWidthStr::width(s) <= n {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut w = 0;
+    for c in s.chars() {
+        let cw = c.width().unwrap_or(0);
+        if w + cw > n - 1 {
+            break;
+        }
+        out.push(c);
+        w += cw;
+    }
+    out.push('…');
+    out
+}
+
+/// Seconds text rests at its start before it scrolls, and cells per second.
+const SCROLL_REST: f32 = 2.0;
+const SCROLL_SPEED: f32 = 8.0;
+const SCROLL_GAP: usize = 6;
+
+/// `s` in `n` columns. Text that fits is left alone. Text that doesn't rests
+/// at its start (cut with "…"), then slides left until it comes round again.
+/// `shown` is how long it has been on screen; None means don't scroll.
+fn marquee(s: &str, n: u16, shown: Option<std::time::Duration>) -> String {
+    let n = n as usize;
+    let w = UnicodeWidthStr::width(s);
+    let Some(shown) = shown.filter(|_| w > n && n >= 8) else { return trunc(s, n as u16) };
+    let span = w + SCROLL_GAP;
+    let phase = shown.as_secs_f32() % (SCROLL_REST + span as f32 / SCROLL_SPEED);
+    let off = ((phase - SCROLL_REST).max(0.0) * SCROLL_SPEED) as usize % span;
+    if off == 0 {
+        return trunc(s, n as u16);
+    }
+    let lap = format!("{s}{}{s}", " ".repeat(SCROLL_GAP));
+    let (mut out, mut col) = (String::new(), 0);
+    for c in lap.chars() {
+        let cw = c.width().unwrap_or(0);
+        let end = col + cw;
+        if end > off + n {
+            // A wide character cut by the right edge.
+            out.extend(std::iter::repeat_n(' ', off + n - col.max(off)));
+            break;
+        }
+        if col >= off {
+            out.push(c);
+        } else if end > off {
+            // A wide character cut by the left edge.
+            out.extend(std::iter::repeat_n(' ', end - off));
+        }
+        col = end;
+    }
+    out
+}
+
+/// Write `s` at (x, y), never past `limit` (exclusive). Returns the next x.
+fn put(buf: &mut Buffer, x: u16, y: u16, s: &str, limit: u16, style: Style) -> u16 {
+    if x >= limit || y >= buf.area.bottom() {
+        return x;
+    }
+    let (nx, _) = buf.set_stringn(x, y, s, (limit - x) as usize, style);
+    nx
+}
+
+/// Right-align `s` so it ends just before `right`.
+fn rput(buf: &mut Buffer, right: u16, y: u16, s: &str, style: Style) -> u16 {
+    let x = right.saturating_sub(width(s));
+    put(buf, x, y, s, right, style);
+    x
+}
+
+fn pane(buf: &mut Buffer, r: Rect, t: &Theme, title: Option<&str>, rtitle: Option<&str>, focused: bool) {
+    if r.width < 4 || r.height < 2 {
+        return;
+    }
+    let border = t.of(if focused { t.accent } else { t.chrome });
+    let (x, y, w, h) = (r.x, r.y, r.width, r.height);
+    let hz = "─".repeat((w - 2) as usize);
+    put(buf, x, y, &format!("╭{hz}╮"), x + w, border);
+    put(buf, x, y + h - 1, &format!("╰{hz}╯"), x + w, border);
+    for yy in y + 1..y + h - 1 {
+        put(buf, x, yy, "│", x + w, border);
+        put(buf, x + w - 1, yy, "│", x + w, border);
+    }
+    let rlen = rtitle.map(|s| width(s) + 3).unwrap_or(0);
+    if let Some(title) = title {
+        let s = format!(" {} ", trunc(title, w.saturating_sub(6 + rlen)));
+        let style = if focused { t.bold(t.accent) } else { t.of(t.secondary) };
+        put(buf, x + 2, y, &s, x + w - 1, style);
+    }
+    if let Some(rt) = rtitle.filter(|s| !s.is_empty()) {
+        put(buf, (x + w).saturating_sub(4 + width(rt)), y, &format!(" {rt} "), x + w - 1, t.of(t.secondary));
+    }
+}
+
+fn hints(buf: &mut Buffer, right: u16, y: u16, items: &[(&str, &str)], t: &Theme) -> u16 {
+    let total: u16 = items.iter().map(|(k, l)| width(k) + 1 + width(l)).sum::<u16>() + 2 * (items.len() as u16 - 1);
+    let start = right.saturating_sub(total);
+    let mut x = start;
+    for (i, (k, l)) in items.iter().enumerate() {
+        if i > 0 {
+            x += 2;
+        }
+        x = put(buf, x, y, k, right, t.bold(t.accent));
+        x = put(buf, x, y, &format!(" {l}"), right, t.dim());
+    }
+    start
+}
+
+fn src_color(t: &Theme, s: Source) -> Color {
+    match s {
+        Source::YouTube => t.youtube,
+        Source::Spotify => t.spotify,
+    }
+}
+
+/// Below this width the stage folds into a player strip at the bottom.
+const STAGE_MIN_W: u16 = 100;
+const STAGE_MIN_H: u16 = 26;
+
+pub fn draw(f: &mut Frame, app: &mut App) {
+    let area = f.area();
+    let t = app.theme;
+    app.art_rect = None;
+    if area.width < 80 || area.height < 24 {
+        let buf = f.buffer_mut();
+        let lines = [
+            ("hum needs at least 80 × 24".to_string(), t.bold(t.fg)),
+            (format!("This window is {} × {}.", area.width, area.height), t.dim()),
+        ];
+        let y0 = area.height / 2;
+        for (i, (s, st)) in lines.iter().enumerate() {
+            let x = area.width.saturating_sub(width(s)) / 2;
+            put(buf, x, y0.saturating_sub(1) + i as u16, s, area.width, *st);
+        }
+        return;
+    }
+
+    let (w, h) = (area.width, area.height);
+    let cursor = if app.full {
+        full_view(f, app);
+        None
+    } else if w >= STAGE_MIN_W && h >= STAGE_MIN_H {
+        let m = 3;
+        let (ah, aw) = stage_art_size(app, w, h);
+        let sw = aw.max(26);
+        stage(f, app, Rect::new(m, 1, sw, h - 3), Rect::new(m, 1, aw, ah));
+        let bx = m + sw + 5;
+        library(f.buffer_mut(), app, bx, 1, w - bx - m, h - 2)
+    } else {
+        let m = 2;
+        let strip_y = h - 7;
+        let c = library(f.buffer_mut(), app, m, 1, w - 2 * m, strip_y - 1);
+        strip(f, app, Rect::new(m, strip_y, w - 2 * m, 5));
+        c
+    };
+
+    let margin = if app.full || w >= STAGE_MIN_W && h >= STAGE_MIN_H { 3 } else { 2 };
+    status_line(f.buffer_mut(), app, Rect::new(margin, h - 1, w - 2 * margin, 1));
+
+    if app.help {
+        let (hw, hh) = (60, 17);
+        let r = Rect::new(w.saturating_sub(hw) / 2, h.saturating_sub(hh) / 2, hw, hh).intersection(area);
+        f.render_widget(Clear, r);
+        help(f.buffer_mut(), r, &t);
+    } else if let Some(c) = cursor {
+        f.set_cursor_position(c);
+    }
+}
+
+/// Rows of cover in the stage, and the columns that keep it square.
+fn stage_art_size(app: &App, w: u16, h: u16) -> (u16, u16) {
+    let aspect = app.cell_aspect();
+    // Under the cover: song (3), time (2), state (2), next (1) and the gaps.
+    let mut ah = h.saturating_sub(16).max(6);
+    let mut aw = (ah as f32 / aspect).round() as u16;
+    let max_w = (w as f32 * 0.3) as u16;
+    if aw > max_w {
+        aw = max_w;
+        ah = ((aw as f32 * aspect).round() as u16).max(4);
+    }
+    (ah, aw)
+}
+
+/// Draw the cover, or a quiet note while it loads.
+fn cover(f: &mut Frame, app: &mut App, r: Rect) {
+    let t = app.theme;
+    if let Some(p) = app.art_at(r) {
+        f.render_widget(ratatui_image::Image::new(p), r);
+    } else {
+        put(f.buffer_mut(), r.x + r.width / 2, r.y + r.height / 2, "♪", r.right(), t.of(t.chrome));
+    }
+    app.art_rect = Some(r);
+}
+
+fn playing_track(app: &App) -> Option<Track> {
+    app.current_track().filter(|_| app.now.state != PlayState::Idle).cloned()
+}
+
+/// The now-playing scroll clock. It rests while paused and starts over on
+/// a new song or when playback resumes.
+fn now_shown(app: &mut App, tr: &Track) -> Option<std::time::Duration> {
+    let playing = app.now.state == PlayState::Playing;
+    app.shown_for(0, &(&tr.id, playing)).filter(|_| playing)
+}
+
+/// A heavy line with half-cell steps: ━━━━╸━━━━
+fn bar(buf: &mut Buffer, x: u16, y: u16, w: u16, frac: f64, fill: Style, track: Style) {
+    let halves = (frac.clamp(0.0, 1.0) * w as f64 * 2.0).round() as u16;
+    let full = halves / 2;
+    let mut nx = put(buf, x, y, &"━".repeat(full as usize), x + w, fill);
+    if halves % 2 == 1 {
+        nx = put(buf, nx, y, "╸", x + w, fill);
+    }
+    put(buf, nx, y, &"━".repeat((x + w).saturating_sub(nx) as usize), x + w, track);
+}
+
+fn frac(app: &App, tr: &Track) -> f64 {
+    match tr.duration_ms {
+        Some(d) if d > 0 => app.position() as f64 / d as f64,
+        _ => 0.0,
+    }
+}
+
+fn track_style(t: &Theme) -> Style {
+    t.of(t.chrome).add_modifier(Modifier::DIM)
+}
+
+/// The left column on wide screens: a big cover, the song, the time.
+fn stage(f: &mut Frame, app: &mut App, r: Rect, art: Rect) {
+    let t = app.theme;
+    let right = r.right();
+    let Some(tr) = playing_track(app) else {
+        let buf = f.buffer_mut();
+        let y = art.y + art.height / 2 - 1;
+        put(buf, r.x, y, "Nothing playing", right, t.bold(t.fg));
+        let hint = if app.queue.tracks.is_empty() { "Pick a song, press enter." } else { "Space plays the queue." };
+        put(buf, r.x, y + 1, &trunc(hint, r.width), right, t.dim());
+        return;
+    };
+    cover(f, app, art);
+    let shown = now_shown(app, &tr);
+    let buf = f.buffer_mut();
+    let bottom = r.bottom();
+    let mut y = art.bottom() + 1;
+    let mut line = |y: u16, s: &str, st: Style| {
+        if y < bottom {
+            put(buf, r.x, y, &marquee(s, r.width, shown), right, st);
+        }
+    };
+    line(y, &tr.title, t.bold(t.fg));
+    line(y + 1, &tr.artist, t.of(t.fg));
+    line(y + 2, &tr.album, t.dim());
+    y += 4;
+    if y + 1 >= bottom {
+        return;
+    }
+    let playing = app.now.state == PlayState::Playing;
+    let fill = if playing { t.of(t.accent) } else { t.dim() };
+    bar(buf, r.x, y, r.width, frac(app, &tr), fill, track_style(&t));
+    let pos = app.position();
+    put(buf, r.x, y + 1, &fmt_duration(pos), right, t.dim());
+    if let Some(d) = tr.duration_ms {
+        rput(buf, right, y + 1, &format!("-{}", fmt_duration(d.saturating_sub(pos))), t.dim());
+    }
+    y += 3;
+    if y >= bottom {
+        return;
+    }
+    let mut x = match app.now.state {
+        PlayState::Loading => put(buf, r.x, y, &format!("{} ", app.spinner()), right, t.of(t.accent)),
+        PlayState::Playing => put(buf, r.x, y, "▶ ", right, t.of(t.live)),
+        _ => put(buf, r.x, y, "▮▮ ", right, t.dim()),
+    };
+    x = put(buf, x, y, "● ", right, t.of(src_color(&t, tr.source)));
+    put(buf, x, y, tr.source.name(), right.saturating_sub(8), t.dim());
+    rput(buf, right, y, &format!("vol {}", app.volume), t.dim());
+    if y + 1 < bottom {
+        toggles(buf, app, r.x, right, y + 1, t.accent);
+    }
+    if y + 3 < bottom {
+        next_line(buf, app, r.x, right, y + 3);
+    }
+}
+
+/// "Next  Song · Artist", or where Spotify is playing from.
+fn next_line(buf: &mut Buffer, app: &mut App, x: u16, right: u16, y: u16) {
+    let t = app.theme;
+    let (label, text) = if let Some(ctx) = &app.now.context {
+        ("From", ctx.clone())
+    } else if let Some(n) = app.queue.peek_next() {
+        ("Next", format!("{} · {}", n.title, n.artist))
+    } else {
+        return;
+    };
+    let nx = put(buf, x, y, label, right, t.dim().add_modifier(Modifier::BOLD));
+    let shown = app.shown_for(2, &text).filter(|_| app.now.state == PlayState::Playing);
+    put(buf, nx + 2, y, &marquee(&text, right.saturating_sub(nx + 2), shown), right, t.dim());
+}
+
+/// Shuffle and repeat, only when on; their presence is the state.
+fn toggles(buf: &mut Buffer, app: &App, x: u16, right: u16, y: u16, tone: Color) -> u16 {
+    let t = &app.theme;
+    let mut x = x;
+    let mut first = true;
+    let mut part = |g: &str, l: &str| {
+        if !first {
+            x += 3;
+        }
+        first = false;
+        x = put(buf, x, y, g, right, t.of(tone));
+        x = put(buf, x, y, &format!(" {l}"), right, t.dim());
+    };
+    if app.queue.shuffle {
+        part("⇄", "shuffle");
+    }
+    match app.queue.repeat {
+        Repeat::Off => {}
+        Repeat::All => part("↻", "repeat"),
+        Repeat::One => part("↻", "repeat 1"),
+    }
+    x
+}
+
+fn indicators(buf: &mut Buffer, app: &App, x: u16, right: u16, y: u16) {
+    toggles(buf, app, x, right, y, app.theme.accent);
+    rput(buf, right, y, &format!("vol {}", app.volume), app.theme.dim());
+}
+
+/// The player under the list on narrow screens.
+fn strip(f: &mut Frame, app: &mut App, r: Rect) {
+    let t = app.theme;
+    let right = r.right();
+    let aw = ((r.height as f32) / app.cell_aspect()).round() as u16;
+    let tx = r.x + aw + 3;
+    let Some(tr) = playing_track(app) else {
+        let buf = f.buffer_mut();
+        put(buf, r.x, r.y + 1, "Nothing playing", right, t.bold(t.fg));
+        let hint =
+            if app.queue.tracks.is_empty() { "Pick a song and press enter." } else { "Press space to play the queue." };
+        put(buf, r.x, r.y + 2, hint, right, t.dim());
+        indicators(buf, app, r.x, right, r.y + 4);
+        return;
+    };
+    cover(f, app, Rect::new(r.x, r.y, aw, r.height));
+    let shown = now_shown(app, &tr);
+    let buf = f.buffer_mut();
+    let name = tr.source.name();
+    let nx = rput(buf, right, r.y, name, t.dim());
+    put(buf, nx - 2, r.y, "●", right, t.of(src_color(&t, tr.source)));
+    put(buf, tx, r.y, &marquee(&tr.title, (nx - 3).saturating_sub(tx), shown), right, t.bold(t.fg));
+    let sub = if tr.album.is_empty() { tr.artist.clone() } else { format!("{} · {}", tr.artist, tr.album) };
+    put(buf, tx, r.y + 1, &marquee(&sub, right - tx, shown), right, t.dim());
+
+    let y = r.y + 3;
+    let playing = app.now.state == PlayState::Playing;
+    let mut x = match app.now.state {
+        PlayState::Loading => put(buf, tx, y, &format!("{} ", app.spinner()), right, t.of(t.accent)),
+        PlayState::Playing => put(buf, tx, y, "▶  ", right, t.of(t.live)),
+        _ => put(buf, tx, y, "▮▮ ", right, t.dim()),
+    };
+    let pos = fmt_duration(app.position());
+    x = put(buf, x, y, &pos, right, t.dim()) + 1;
+    let dur = tr.duration_ms.map(fmt_duration).unwrap_or_default();
+    let bw = right.saturating_sub(x + width(&dur) + 1);
+    let fill = if playing { t.of(t.accent) } else { t.dim() };
+    bar(buf, x, y, bw, frac(app, &tr), fill, track_style(&t));
+    rput(buf, right, y, &dur, t.dim());
+
+    let tw = {
+        let mut probe = Buffer::empty(Rect::new(0, 0, r.width, 1));
+        toggles(&mut probe, app, 0, r.width, 0, t.accent)
+    };
+    let vol = format!("vol {}", app.volume);
+    let ix = right.saturating_sub(tw + width(&vol) + if tw > 0 { 3 } else { 0 });
+    toggles(buf, app, ix, right, r.y + 4, t.accent);
+    rput(buf, right, r.y + 4, &vol, t.dim());
+    next_line(buf, app, tx, ix.saturating_sub(3), r.y + 4);
+}
+
+/// Now playing, full screen. The cover lends the bar its colour.
+fn full_view(f: &mut Frame, app: &mut App) {
+    let area = f.area();
+    let t = app.theme;
+    let (w, h) = (area.width, area.height);
+    let center = |buf: &mut Buffer, y: u16, s: &str, st: Style, shown: Option<std::time::Duration>| {
+        let s = marquee(s, w - 6, shown);
+        put(buf, w.saturating_sub(width(&s)) / 2, y, &s, w, st);
+    };
+    let Some(tr) = playing_track(app) else {
+        let buf = f.buffer_mut();
+        center(buf, h / 2 - 1, "Nothing playing", t.bold(t.fg), None);
+        center(buf, h / 2 + 1, "Press v to go back to your library.", t.dim(), None);
+        return;
+    };
+    {
+        let buf = f.buffer_mut();
+        let nx = rput(buf, w - 3, 1, tr.source.name(), t.dim());
+        put(buf, nx - 2, 1, "●", w, t.of(src_color(&t, tr.source)));
+    }
+    let aspect = app.cell_aspect();
+    let mut ah = h.saturating_sub(11).max(4);
+    let mut aw = (ah as f32 / aspect).round() as u16;
+    if aw > w - 24 {
+        aw = w - 24;
+        ah = (aw as f32 * aspect).round() as u16;
+    }
+    let art = Rect::new((w - aw) / 2, 1, aw, ah);
+    cover(f, app, art);
+
+    let shown = now_shown(app, &tr);
+    let buf = f.buffer_mut();
+    let mut y = art.bottom() + 1;
+    center(buf, y, &tr.title, t.bold(t.fg), shown);
+    let sub = if tr.album.is_empty() { tr.artist.clone() } else { format!("{} · {}", tr.artist, tr.album) };
+    center(buf, y + 1, &sub, t.dim(), shown);
+    y += 3;
+    let tone = app.art_color.unwrap_or(t.accent);
+    let playing = app.now.state == PlayState::Playing;
+    let bw = (w - 20).min(56);
+    let bx = (w - bw) / 2;
+    let fill = if playing { t.of(tone) } else { t.dim() };
+    bar(buf, bx, y, bw, frac(app, &tr), fill, track_style(&t));
+    rput(buf, bx - 2, y, &fmt_duration(app.position()), t.dim());
+    put(buf, bx + bw + 2, y, &tr.duration_ms.map(fmt_duration).unwrap_or_default(), w, t.dim());
+    y += 2;
+    if y < h - 2 {
+        let tw = {
+            let mut probe = Buffer::empty(Rect::new(0, 0, w, 1));
+            toggles(&mut probe, app, 0, w, 0, tone)
+        };
+        let state = match app.now.state {
+            PlayState::Loading => "Loading",
+            PlayState::Paused => "Paused",
+            _ => "",
+        };
+        let vol = format!("vol {}", app.volume);
+        let gap = |n: u16| if n > 0 { 4 } else { 0 };
+        let total = width(state) + gap(width(state)) + tw + gap(tw) + width(&vol);
+        let mut x = (w - total) / 2;
+        if !state.is_empty() {
+            x = put(buf, x, y, state, w, t.dim().add_modifier(Modifier::BOLD)) + 4;
+        }
+        if tw > 0 {
+            x = toggles(buf, app, x, w, y, tone) + 4;
+        }
+        put(buf, x, y, &vol, w, t.dim());
+    }
+}
+
+/// The tabs, the line under them, then the list.
+fn library(buf: &mut Buffer, app: &mut App, x: u16, y: u16, w: u16, bottom: u16) -> Option<Position> {
+    tabs(buf, app, x, y, w);
+    let head_y = y + 2;
+    let list_y = y + 4;
+    let h = bottom.saturating_sub(list_y);
+    list(buf, app, x, head_y, list_y, w, h)
+}
+
+fn tabs(buf: &mut Buffer, app: &App, x: u16, y: u16, w: u16) {
+    let t = &app.theme;
+    let cur = app.tab();
+    // While Spotify runs a list the Queue tab shows Spotify's up-next.
+    let queued = if app.now.context.is_some() { app.sp_upcoming.len() } else { app.queue.tracks.len() };
+    let queue_n = (queued > 0).then(|| crate::app::thousands(queued));
+    let labels = || -> Vec<(Tab, String, Option<String>)> {
+        app.tabs
+            .iter()
+            .map(|tab| {
+                let (label, count) = match tab {
+                    Tab::Queue => ("Queue".to_string(), queue_n.clone()),
+                    Tab::Search => ("Search".into(), None),
+                    Tab::Settings => ("Settings".into(), None),
+                    Tab::Source(s) => (s.name().into(), None),
+                };
+                (*tab, label, count)
+            })
+            .collect()
+    };
+    let size = |v: &[(Tab, String, Option<String>)], gap: u16| -> u16 {
+        v.iter().map(|(_, l, c)| width(l) + c.as_ref().map(|c| width(c) + 1).unwrap_or(0) + gap).sum()
+    };
+    // Always the full service names: YouTube and YouTube Music are different things.
+    let items = labels();
+    let mut gap = 4;
+    if size(&items, gap) > w {
+        gap = 2;
+    }
+    let right = x + w;
+    let mut cx = x;
+    let mut span = None;
+    for (tab, label, count) in items {
+        let st = if tab == cur { t.bold(t.accent) } else { t.dim() };
+        let start = cx;
+        cx = put(buf, cx, y, &label, right, st);
+        if tab == cur {
+            span = Some((start as f32, cx as f32));
+        }
+        if let Some(c) = count {
+            cx = put(buf, cx, y, &format!(" {c}"), right, t.dim());
+        }
+        cx += gap;
+    }
+    // The underline glides to the new tab. It snaps when only the layout
+    // moved (a count grew) or motion is off. The label itself changes at
+    // once, so the motion never holds anything up.
+    let Some(span) = span else { return };
+    let now = std::time::Instant::now();
+    let mut line = app.tab_line.get();
+    if app.tab_line_of.get() == Some(cur) || !app.cfg.motion {
+        if !line.moving(now) || !app.cfg.motion {
+            line.snap(span);
+        } else {
+            line.go(span, now);
+        }
+    } else {
+        line.go(span, now);
+    }
+    app.tab_line_of.set(Some(cur));
+    app.tab_line.set(line);
+    let (l, r) = line.at(now);
+    let (l, r) = (l.round().max(x as f32) as u16, r.round().min(right as f32) as u16);
+    for col in l..r {
+        if let Some(cell) = buf.cell_mut((col, y)) {
+            // Only the line: text it passes over keeps its colour.
+            cell.set_style(Style::default().add_modifier(Modifier::UNDERLINED).underline_color(t.accent));
+        }
+    }
+}
+
+fn count_of(app: &App, key: &PageKey) -> Option<(String, Style)> {
+    let t = &app.theme;
+    let p = app.pages.get(key)?;
+    if p.loading && !p.loaded {
+        Some((app.spinner().to_string(), t.of(t.accent)))
+    } else if p.error.is_some() {
+        Some(("!".into(), t.bold(t.warn)))
+    } else if p.loaded {
+        let n = p.rows.iter().filter(|r| matches!(r, Row::Track(_) | Row::Collection(_))).count();
+        Some((crate::app::thousands(n), t.dim()))
+    } else {
+        None
+    }
+}
+
+/// The line under the tabs: the lists of a source, a breadcrumb, the search box.
+fn heading(buf: &mut Buffer, app: &App, x: u16, y: u16, right: u16) -> Option<Position> {
+    let t = &app.theme;
+    let key = app.current_key().clone();
+    match app.tab() {
+        Tab::Source(src) if app.stack.len() == 1 => {
+            let mut cx = x;
+            for k in library_keys(src) {
+                let on = k == key;
+                cx = put(buf, cx, y, list_label(&k), right, if on { t.bold(t.fg) } else { t.dim() });
+                if let Some((c, st)) = count_of(app, &k) {
+                    cx = put(buf, cx + 1, y, &c, right, st);
+                }
+                cx += 4;
+            }
+        }
+        Tab::Source(_) => {
+            let parent = list_label(app.root_key());
+            let mut cx = put(buf, x, y, parent, right, t.dim());
+            cx = put(buf, cx, y, "  ›  ", right, t.dim());
+            let title = app.page().map(|p| p.title.clone()).unwrap_or_default();
+            cx = put(buf, cx, y, &trunc(&title, right.saturating_sub(cx + 16)), right, t.bold(t.fg));
+            if let Some((c, st)) = count_of(app, &key) {
+                put(buf, cx + 2, y, &c, right, st);
+            }
+        }
+        Tab::Queue if app.now.context.is_some() => {
+            let ctx = app.now.context.clone().unwrap_or_default();
+            let cx = put(buf, x, y, &trunc(&ctx, right.saturating_sub(x + 40)), right, t.bold(t.fg));
+            put(buf, cx, y, " · Spotify runs this list", right, t.dim());
+        }
+        Tab::Queue => {
+            if !app.queue.tracks.is_empty() {
+                let n = app.queue.tracks.len();
+                let mins = (app.queue.total_ms() + 30_000) / 60_000;
+                let cx = put(
+                    buf,
+                    x,
+                    y,
+                    &format!("{} {}", crate::app::thousands(n), if n == 1 { "song" } else { "songs" }),
+                    right,
+                    t.bold(t.fg),
+                );
+                put(buf, cx, y, &format!(" · {} min", crate::app::thousands(mins as usize)), right, t.dim());
+            }
+        }
+        Tab::Search => {
+            let nx = put(buf, x, y, "/", right, t.bold(t.accent));
+            let q = trunc(&app.search.query, right.saturating_sub(nx + 24));
+            let end = put(buf, nx + 1, y, &q, right, t.of(t.fg));
+            if app.search.editing {
+                hints(buf, right, y, &[("enter", "search"), ("esc", "done")], t);
+                return Some(Position::new(end, y));
+            }
+            if app.search.query.is_empty() {
+                put(buf, nx + 1, y, "Search YouTube Music and Spotify", right, t.dim());
+            }
+        }
+        Tab::Settings => {
+            let path = crate::config::config_path();
+            let home = dirs::home_dir().unwrap_or_default();
+            let shown = match path.strip_prefix(&home) {
+                Ok(rel) => format!("~/{}", rel.display()),
+                Err(_) => path.display().to_string(),
+            };
+            put(buf, x, y, &format!("Changes save to {shown}"), right, t.dim());
+        }
+    }
+    None
+}
+
+/// Returns where the text cursor goes when something is being typed.
+fn list(buf: &mut Buffer, app: &mut App, x: u16, head_y: u16, y: u16, w: u16, h: u16) -> Option<Position> {
+    let t = app.theme;
+    let key = app.current_key().clone();
+    let is_queue = key == PageKey::Queue;
+    let is_search = key == PageKey::Search;
+    let spinner = app.spinner();
+    let right = x + w;
+    let cursor = heading(buf, app, x, head_y, right);
+
+    if key == PageKey::Settings {
+        return settings_pane(buf, app, x, y, w, h).or(cursor);
+    }
+    if is_search && app.search.query.is_empty() && app.search.seq == 0 {
+        let hint = if app.search.editing {
+            "Type and press enter. Results from both services show up here."
+        } else {
+            "Press / or enter to search both services."
+        };
+        put(buf, x + 3, y, hint, right, t.dim());
+        return cursor;
+    }
+
+    app.list_h = h as usize;
+    let playing_id = playing_track(app).map(|t| t.id);
+    let queue_cur = app.queue.current.filter(|_| app.now.state != PlayState::Idle && app.now.context.is_none());
+    // The selected row scrolls once you rest on it; moving starts it over.
+    let sel = app.pages.get(&key).map(|p| p.sel);
+    let sel_shown = app.shown_for(1, &(&key, sel));
+    let Some(page) = app.pages.get_mut(&key) else { return cursor };
+
+    if let Some(err) = &page.error {
+        let cy = y + h / 3;
+        let lines: Vec<Vec<(String, Style)>> = match &err.command {
+            Some(cmd) => vec![
+                vec![(err.title.clone(), t.bold(t.fg))],
+                vec![],
+                vec![
+                    ("Connect it in ".into(), t.dim()),
+                    ("Settings".into(), t.bold(t.accent)),
+                    (", or run ".into(), t.dim()),
+                    (cmd.clone(), t.of(t.accent)),
+                ],
+                vec![
+                    ("in a terminal and press ".into(), t.dim()),
+                    ("R".into(), t.bold(t.accent)),
+                    (" here.".into(), t.dim()),
+                ],
+            ],
+            None => vec![
+                vec![(trunc(&err.title, w - 4), t.bold(t.fg))],
+                vec![],
+                vec![("Press ".into(), t.dim()), ("R".into(), t.bold(t.accent)), (" to try again.".into(), t.dim())],
+            ],
+        };
+        for (i, line) in lines.iter().enumerate() {
+            let total: u16 = line.iter().map(|(s, _)| width(s)).sum();
+            let mut xx = x + w.saturating_sub(total) / 2;
+            for (s, st) in line {
+                xx = put(buf, xx, cy + i as u16, s, right, *st);
+            }
+        }
+        return cursor;
+    }
+
+    if page.rows.is_empty() {
+        if page.loading {
+            let what = if is_search { "Searching" } else { "Loading" };
+            put(buf, x + 3, y, &format!("{spinner} {what}"), right, t.dim());
+        } else if is_queue {
+            let cy = y + h / 3;
+            let a = "The queue is empty.";
+            let b = "Press enter on a song to play it, or a to add it.";
+            put(buf, x + w.saturating_sub(width(a)) / 2, cy, a, right, t.bold(t.fg));
+            put(buf, x + w.saturating_sub(width(b)) / 2, cy + 2, b, right, t.dim());
+        } else if page.loaded {
+            put(buf, x + 3, y, "Nothing here yet.", right, t.dim());
+        }
+        return cursor;
+    }
+
+    // Keep the selection on screen with a little context around it.
+    let rows_h = h as usize;
+    if page.sel < page.offset {
+        page.offset = page.sel.saturating_sub(1).min(page.sel);
+    } else if page.sel >= page.offset + rows_h {
+        page.offset = page.sel + 1 - rows_h;
+    }
+    if page.sel == page.rows.iter().position(Row::selectable).unwrap_or(0) {
+        page.offset = 0;
+    }
+    page.offset = page.offset.min(page.rows.len().saturating_sub(rows_h));
+
+    // Where you are in a long list, on the heading line.
+    if page.rows.len() > rows_h && !(is_search && app.search.editing) {
+        let n = page.rows.iter().filter(|r| r.selectable()).count();
+        let at = page.rows[..=page.sel.min(page.rows.len() - 1)].iter().filter(|r| r.selectable()).count();
+        let s = format!("{} of {}", crate::app::thousands(at), crate::app::thousands(n));
+        rput(buf, right, head_y, &s, t.dim());
+    }
+
+    let cols = Cols::new(w, w >= 90, is_queue || is_search);
+    for (i, row) in page.rows.iter().enumerate().skip(page.offset).take(rows_h) {
+        let yy = y + (i - page.offset) as u16;
+        let hot = i == page.sel && row.selectable();
+        if hot {
+            put(buf, x, yy, "▌", right, t.of(t.accent));
+        }
+        match row {
+            Row::Header(text) => {
+                put(buf, x + 3, yy, text, right, t.dim().add_modifier(Modifier::BOLD));
+                let n = page.rows[i + 1..].iter().take_while(|r| r.selectable()).count();
+                rput(buf, right, yy, &n.to_string(), t.dim());
+            }
+            Row::Note(text) => {
+                put(buf, x + 3, yy, &trunc(text, w - 3), right, t.dim());
+            }
+            Row::Track(tr) => {
+                let play = if is_queue { queue_cur == Some(i) } else { playing_id.as_deref() == Some(&tr.id) };
+                let dead = app.dead.contains(&tr.id);
+                track_row(buf, &t, &cols, x, yy, tr, hot.then_some(sel_shown), play, dead);
+            }
+            Row::Collection(c) => {
+                let (tst, sst) = if hot { (t.bold(t.accent), t.of(t.accent)) } else { (t.of(t.fg), t.dim()) };
+                let (second, third) = match &c.artist {
+                    Some(a) if !a.is_empty() => (a.clone(), c.subtitle.clone()),
+                    _ => (c.subtitle.clone(), String::new()),
+                };
+                cols.draw(
+                    buf,
+                    &t,
+                    x,
+                    yy,
+                    &c.title,
+                    &second,
+                    &third,
+                    "",
+                    Some(c.source),
+                    tst,
+                    sst,
+                    if hot { sel_shown } else { None },
+                );
+            }
+            Row::PlayContext(c) => {
+                let st = if hot { t.bold(t.accent) } else { t.of(t.fg) };
+                let nx = put(buf, x + 3, yy, "▶ ", right, t.of(if hot { t.accent } else { t.live }));
+                let label = if page.rows.iter().any(|r| matches!(r, Row::Track(_))) {
+                    "Play all".to_string()
+                } else {
+                    format!("Play {} on Spotify", c.title)
+                };
+                put(buf, nx, yy, &trunc(&label, right - nx), right, st);
+            }
+        }
+    }
+    if page.loading {
+        let ly = (y + h).saturating_sub(1).min(y + page.rows.len() as u16);
+        put(buf, x + 3, ly, &format!("{spinner} Loading more"), right, t.dim());
+    }
+    cursor
+}
+
+struct Cols {
+    w: u16,
+    tw: u16,
+    aw: u16,
+    bw: u16,
+    album: bool,
+    source: bool,
+}
+
+impl Cols {
+    fn new(w: u16, album: bool, source: bool) -> Self {
+        let (time_w, src_w, marker_w) = (5u16, if source { 2 } else { 0 }, 3u16);
+        let gaps = 3 * (if album { 3 } else { 2 }) + if source { 2 } else { 0 };
+        let flex = w.saturating_sub(marker_w + time_w + src_w + gaps);
+        let (tw, aw, bw) = if album {
+            let tw = flex * 42 / 100;
+            let aw = flex * 30 / 100;
+            (tw, aw, flex - tw - aw)
+        } else {
+            let tw = flex * 56 / 100;
+            (tw, flex - tw, 0)
+        };
+        Self { w, tw, aw, bw, album, source }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw(
+        &self,
+        buf: &mut Buffer,
+        t: &Theme,
+        x: u16,
+        y: u16,
+        title: &str,
+        artist: &str,
+        album: &str,
+        time: &str,
+        src: Option<Source>,
+        tst: Style,
+        sst: Style,
+        shown: Option<std::time::Duration>,
+    ) {
+        let right = x + self.w;
+        let mut cx = x + 3;
+        if self.source {
+            if let Some(s) = src {
+                put(buf, cx, y, "●", right, t.of(src_color(t, s)));
+            }
+            cx += 3;
+        }
+        put(buf, cx, y, &marquee(title, self.tw, shown), right, tst);
+        cx += self.tw + 3;
+        put(buf, cx, y, &marquee(artist, self.aw, shown), right, sst);
+        cx += self.aw + 3;
+        if self.album {
+            put(buf, cx, y, &marquee(album, self.bw, shown), right, sst);
+        }
+        rput(buf, right, y, time, sst);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+/// `hot` is the selected row, with its scroll clock.
+fn track_row(
+    buf: &mut Buffer,
+    t: &Theme,
+    cols: &Cols,
+    x: u16,
+    y: u16,
+    tr: &Track,
+    hot: Option<Option<std::time::Duration>>,
+    play: bool,
+    dead: bool,
+) {
+    let shown = hot.flatten();
+    let hot = hot.is_some();
+    if play {
+        put(buf, x + 1, y, "♪", x + cols.w, t.of(t.live));
+    }
+    let (tst, sst) = if hot {
+        (t.bold(t.accent), t.of(t.accent))
+    } else if play {
+        (t.bold(t.live), t.dim())
+    } else if dead {
+        (t.dim().add_modifier(Modifier::ITALIC), t.dim().add_modifier(Modifier::ITALIC))
+    } else {
+        (t.of(t.fg), t.dim())
+    };
+    let time = tr.duration_ms.map(fmt_duration).unwrap_or_default();
+    cols.draw(buf, t, x, y, &tr.title, &tr.artist, &tr.album, &time, Some(tr.source), tst, sst, shown);
+}
+
+/// The only box left: a modal over everything else.
+fn help(buf: &mut Buffer, r: Rect, t: &Theme) {
+    pane(buf, r, t, Some("Keys"), None, false);
+    let left: &[(&str, Option<&str>)] = &[
+        ("PLAYBACK", None),
+        ("space", Some("play / pause")),
+        ("n  p", Some("next / previous")),
+        (",  .", Some("back / ahead 5s")),
+        ("-  =", Some("volume")),
+        ("s", Some("shuffle")),
+        ("r", Some("repeat")),
+        ("v", Some("now playing")),
+        ("", Some("")),
+        ("q", Some("quit")),
+    ];
+    let rightc: &[(&str, Option<&str>)] = &[
+        ("BROWSE", None),
+        ("1–9", Some("go to a tab")),
+        ("← →", Some("tabs and lists")),
+        ("j  k", Some("move (or ↑ ↓)")),
+        ("g  G", Some("top / bottom")),
+        ("enter", Some("play / open")),
+        ("esc", Some("back")),
+        ("/", Some("search")),
+        ("a", Some("add to queue")),
+        ("d", Some("remove from queue")),
+        ("R", Some("reload")),
+    ];
+    let end = r.right() - 1;
+    for (col, items) in [(r.x + 3, left), (r.x + 29, rightc)] {
+        let mut y = r.y + 2;
+        for (k, l) in items {
+            if y >= r.bottom() - 1 {
+                break;
+            }
+            match l {
+                None => {
+                    put(buf, col, y, k, end, t.dim().add_modifier(Modifier::BOLD));
+                }
+                Some(l) if !k.is_empty() => {
+                    put(buf, col, y, k, end, t.bold(t.accent));
+                    put(buf, col + 7, y, l, end, t.of(t.fg));
+                }
+                _ => {}
+            }
+            y += 1;
+        }
+    }
+    hints(buf, r.right() - 3, r.bottom() - 2, &[("?", "close")], t);
+}
+
+fn status_line(buf: &mut Buffer, app: &App, r: Rect) {
+    let t = &app.theme;
+    let key = app.current_key();
+    let page = app.page();
+    let at_source_top = matches!(app.tab(), Tab::Source(_)) && app.stack.len() == 1;
+    let keys: &[(&str, &str)] = if app.help {
+        &[("?", "close"), ("q", "quit")]
+    } else if app.full {
+        &[
+            ("v", "library"),
+            ("space", if app.now.state == PlayState::Playing { "pause" } else { "play" }),
+            ("n", "next"),
+            ("?", "keys"),
+        ]
+    } else if app.search.editing {
+        &[("enter", "search"), ("esc", "done"), ("?", "keys")]
+    } else if app.settings.edit.is_some() {
+        &[("enter", "save"), ("esc", "cancel")]
+    } else if *key == PageKey::Settings {
+        &[("enter", "change"), ("← →", "tabs"), ("?", "keys")]
+    } else if page.is_some_and(|p| p.error.is_some()) {
+        &[("R", "retry"), ("← →", "tabs"), ("?", "keys")]
+    } else if *key == PageKey::Queue && app.now.context.is_some() {
+        &[("enter", "play from here"), ("← →", "tabs"), ("v", "now playing"), ("?", "keys")]
+    } else if *key == PageKey::Queue {
+        &[("enter", "play"), ("d", "remove"), ("← →", "tabs"), ("v", "now playing"), ("?", "keys")]
+    } else if *key == PageKey::Search {
+        &[("enter", "play"), ("a", "queue"), ("/", "new search"), ("?", "keys")]
+    } else if matches!(page.and_then(|p| p.selected()), Some(Row::Collection(_))) {
+        &[("enter", "open"), ("a", "queue"), ("← →", "tabs"), ("?", "keys")]
+    } else if at_source_top {
+        &[("enter", "play"), ("a", "queue"), ("← →", "tabs"), ("/", "search"), ("?", "keys")]
+    } else {
+        &[("enter", "play"), ("a", "queue"), ("esc", "back"), ("?", "keys")]
+    };
+    let right = r.right();
+    let hint_x = hints(buf, right, r.y, keys, t);
+
+    let Some(st) = &app.status else {
+        put(buf, r.x, r.y, "hum", hint_x, t.dim().add_modifier(Modifier::BOLD));
+        return;
+    };
+    let (icon, color) = match st.kind {
+        Kind::Info => ("", t.secondary),
+        Kind::Ok => ("✓ ", t.ok),
+        Kind::Warn => ("! ", t.warn),
+        Kind::Error => ("✗ ", t.error),
+    };
+    let limit = hint_x.saturating_sub(3);
+    let mut x = r.x;
+    if !icon.is_empty() {
+        x = put(buf, x, r.y, icon, limit, t.bold(color));
+    }
+    // Backticked words are commands to run; draw them in the accent.
+    let body = if st.kind == Kind::Info { t.dim() } else { t.of(t.fg) };
+    let text = trunc(&st.text, limit.saturating_sub(x));
+    for (i, part) in text.split('`').enumerate() {
+        x = put(buf, x, r.y, part, limit, if i % 2 == 1 { t.of(t.accent) } else { body });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn settings_pane(buf: &mut Buffer, app: &mut App, x: u16, y: u16, w: u16, h: u16) -> Option<Position> {
+    let focused = true;
+    let t = app.theme;
+    let right = x + w;
+    let items = settings::items();
+    let sel_item = items[app.settings.sel.min(items.len() - 1)];
+    let editing = app.settings.edit.clone();
+    let spinner = app.spinner();
+
+    let rows_h = h as usize;
+    let sel_line = settings::LINES.iter().position(|l| matches!(l, Line::Item(i) if *i == sel_item)).unwrap_or(0);
+    let s = &mut app.settings;
+    if sel_line < s.offset + 1 {
+        // Show the section header above the first row of a section.
+        s.offset = sel_line.saturating_sub(if sel_line > 0 { 1 } else { 0 });
+        if sel_line > 0 && matches!(settings::LINES[sel_line - 1], Line::Header(..)) {
+            s.offset = sel_line - 1;
+        } else {
+            s.offset = s.offset.min(sel_line);
+        }
+    }
+    if sel_line >= s.offset + rows_h {
+        s.offset = sel_line + 1 - rows_h;
+    }
+    let offset = s.offset;
+
+    let label_x = x + 3;
+    let value_x = label_x + 21;
+    let mut cursor = None;
+    for (i, line) in settings::LINES.iter().enumerate().skip(offset).take(rows_h) {
+        let yy = y + (i - offset) as u16;
+        match line {
+            Line::Gap => {}
+            Line::Header(text, src) => {
+                if let Some(src) = src {
+                    put(buf, x + 1, yy, "●", right, t.of(src_color(&t, *src)));
+                }
+                put(buf, x + 3, yy, text, right, t.dim().add_modifier(Modifier::BOLD));
+            }
+            Line::Item(item) => {
+                let v = app.setting_view(*item);
+                let sel = *item == sel_item;
+                let hot = sel && focused;
+                if sel {
+                    put(buf, x, yy, "▌", right, t.of(if focused { t.accent } else { t.chrome }));
+                }
+                let lstyle = if hot {
+                    t.bold(t.accent)
+                } else if v.tone == Tone::Dim && v.action.is_none() && !v.choice {
+                    t.dim()
+                } else {
+                    t.of(t.fg)
+                };
+                put(buf, label_x, yy, v.label, value_x - 1, lstyle);
+
+                // Typing into this field.
+                if let Some((eitem, text)) = editing.as_ref().filter(|(e, _)| e == item) {
+                    let _ = eitem;
+                    let shown = if v.secret { "•".repeat(text.chars().count().min(32)) } else { text.clone() };
+                    let room = right.saturating_sub(value_x + 2);
+                    let shown = if width(&shown) > room {
+                        // Keep the end in view while typing.
+                        let skip = shown.chars().count().saturating_sub(room as usize);
+                        shown.chars().skip(skip).collect()
+                    } else {
+                        shown
+                    };
+                    let end = put(buf, value_x, yy, &shown, right, t.of(t.fg));
+                    cursor = Some(Position::new(end, yy));
+                    continue;
+                }
+
+                let hint_x = if hot {
+                    match (v.choice, v.action) {
+                        (true, _) => hints(buf, right - 1, yy, &[("← →", "change")], &t),
+                        (false, Some(a)) => hints(buf, right - 1, yy, &[("enter", a)], &t),
+                        _ => right,
+                    }
+                } else {
+                    right
+                };
+                let limit = hint_x.saturating_sub(2);
+                let mut vx = value_x;
+                let (icon, color) = match v.tone {
+                    Tone::Ok => ("✓ ", t.ok),
+                    Tone::Warn => ("! ", t.warn),
+                    Tone::Error => ("✗ ", t.error),
+                    _ => ("", t.fg),
+                };
+                if v.tone == Tone::Busy {
+                    vx = put(buf, vx, yy, &format!("{spinner} "), limit, t.of(t.accent));
+                } else if !icon.is_empty() {
+                    vx = put(buf, vx, yy, icon, limit, t.bold(color));
+                }
+                let vstyle = match v.tone {
+                    Tone::Dim | Tone::Busy => t.dim(),
+                    _ if hot => t.of(t.accent),
+                    _ => t.of(t.fg),
+                };
+                if v.choice && hot {
+                    vx = put(buf, vx, yy, "‹ ", limit, t.of(t.accent));
+                    vx = put(buf, vx, yy, &trunc(&v.value, limit.saturating_sub(vx + 2)), limit, vstyle);
+                    put(buf, vx, yy, " ›", limit, t.of(t.accent));
+                } else {
+                    put(buf, vx, yy, &trunc(&v.value, limit.saturating_sub(vx)), limit, vstyle);
+                }
+            }
+        }
+    }
+
+    cursor
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn short_text_never_scrolls() {
+        assert_eq!(marquee("Re-Plica", 20, Some(Duration::from_secs(9))), "Re-Plica");
+    }
+
+    #[test]
+    fn long_text_rests_then_scrolls_at_full_width() {
+        let s = "A Turtle's Heart - Key Ingredient";
+        assert_eq!(marquee(s, 12, Some(Duration::from_millis(500))), trunc(s, 12));
+        assert_eq!(marquee(s, 12, None), trunc(s, 12));
+        for ms in (2_000..9_000).step_by(37) {
+            let out = marquee(s, 12, Some(Duration::from_millis(ms)));
+            assert_eq!(UnicodeWidthStr::width(out.as_str()), 12, "{out:?} at {ms}");
+        }
+        assert_eq!(marquee(s, 12, Some(Duration::from_millis(2_250))), "Turtle's Hea");
+    }
+
+    #[test]
+    fn wide_characters_cut_at_an_edge_become_spaces() {
+        let s = "ミセカイ ミセカイ ミセカイ";
+        for ms in (2_000..8_000).step_by(29) {
+            let out = marquee(s, 9, Some(Duration::from_millis(ms)));
+            assert_eq!(UnicodeWidthStr::width(out.as_str()), 9, "{out:?} at {ms}");
+        }
+    }
+}

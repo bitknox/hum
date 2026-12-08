@@ -1,0 +1,390 @@
+//! Spotify's library, search and Made For You, through Spotify's internal API
+//! on a librespot session (see session.rs). Playback goes through Soloist
+//! (player/soloist.rs); this module never plays anything.
+//!
+//! The internal API is what Spotify's own apps use, so it lists everything:
+//! Spotify-made playlists included, which the public Web API hides from
+//! personal apps. It is undocumented: the Pathfinder query hashes below are
+//! retired every few months, and hum then needs an update.
+
+pub mod session;
+
+use crate::model::{Collection, CollectionKind, Source, Track};
+use anyhow::{Context, Result, anyhow, bail};
+use librespot_core::{Session, SpotifyUri};
+use librespot_metadata::{Album, Metadata};
+use librespot_protocol::extended_metadata::{BatchedEntityRequest, EntityRequest, ExtensionQuery};
+use librespot_protocol::extension_kind::ExtensionKind;
+use librespot_protocol::playlist4_external::SelectedListContent;
+use protobuf::{EnumOrUnknown, Message};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use tokio::sync::Mutex;
+
+/// Pathfinder persisted queries, newest first. A retired hash answers 412.
+const BROWSE_PAGE: &[&str] = &["f5c4e6d668f5716464a231c1cc8b22c1cbf6ad68b09929fd7de813a30581298b"];
+const SEARCH_DESKTOP: &[&str] = &[
+    "eef7cc54888d91bdd6802623477873caa3948ae173a0c34fd86827b267e94c03",
+    "fcad5a3e0d5af727fb76966f06971c19cfa2275e6ff7671196753e008611873c",
+    "3c9d3f60dac5dea3876b6db3f534192b1c1d90032c4233c1bbaba526db41eb31",
+    "4801118d4a100f756e833d33984436a3899cff359c532f8fd3aaf174b60b3b49",
+];
+const MADE_FOR_YOU_PAGE: &str = "spotify:page:0JQ5DAt0tbjZptfcdMSKl3";
+
+/// Spotify's AI DJ: listed on Made For You, playable as a whole.
+pub const DJ: &str = "spotify:playlist:37i9dQZF1EYkqdzj48dyYq";
+
+const META_BATCH: usize = 100;
+
+pub struct Spotify {
+    session: Mutex<Session>,
+}
+
+impl Spotify {
+    /// Connects with the stored sign-in.
+    pub async fn connect() -> Result<Self> {
+        Ok(Self::from_session(session::connect().await?))
+    }
+
+    pub fn from_session(s: Session) -> Self {
+        Self { session: Mutex::new(s) }
+    }
+
+    /// The live session, reconnected if Spotify dropped it.
+    async fn s(&self) -> Result<Session> {
+        let mut s = self.session.lock().await;
+        if s.is_invalid() {
+            *s = session::connect().await?;
+        }
+        Ok(s.clone())
+    }
+
+    pub async fn display_name(&self) -> Result<String> {
+        let s = self.s().await?;
+        let user = s.username();
+        let name = s
+            .spclient()
+            .get_user_profile(&user, Some(0), Some(0))
+            .await
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| v["name"].as_str().map(String::from));
+        Ok(name.unwrap_or(user))
+    }
+
+    pub async fn liked_songs(&self) -> Result<Vec<Track>> {
+        let uris = self.collection("spotify:track:").await?;
+        let meta = self.tracks(&uris).await?;
+        Ok(uris.iter().filter_map(|u| meta.get(u).cloned()).collect())
+    }
+
+    pub async fn albums(&self) -> Result<Vec<Collection>> {
+        let uris = self.collection("spotify:album:").await?;
+        let meta = self.meta::<Album>(ExtensionKind::ALBUM_V4, &uris).await?;
+        Ok(uris.iter().filter_map(|u| meta.get(u)).map(album_row).collect())
+    }
+
+    /// Saved items of one kind, newest first. Liked songs and saved albums
+    /// share the "collection" set.
+    async fn collection(&self, prefix: &str) -> Result<Vec<String>> {
+        let s = self.s().await?;
+        let (mut token, mut items) = (String::new(), Vec::new());
+        // A runaway page token mustn't loop forever.
+        for _ in 0..200 {
+            let page = s.spclient().get_collection_page("collection", &token, 300).await.map_err(err)?;
+            items.extend(page.items.into_iter().filter(|i| !i.is_removed));
+            if page.next_page_token.is_empty() {
+                break;
+            }
+            token = page.next_page_token;
+        }
+        items.sort_by_key(|i| std::cmp::Reverse(i.added_at));
+        Ok(items.into_iter().map(|i| i.uri).filter(|u| u.starts_with(prefix)).collect())
+    }
+
+    pub async fn playlists(&self) -> Result<Vec<Collection>> {
+        let s = self.s().await?;
+        let bytes = s.spclient().get_rootlist(0, Some(100_000)).await.map_err(err)?;
+        let list = SelectedListContent::parse_from_bytes(&bytes)?;
+        let me = s.username();
+        let mut out = Vec::new();
+        for (i, item) in list.contents.items.iter().enumerate() {
+            let uri = item.uri();
+            let Some(id) = uri.strip_prefix("spotify:playlist:") else { continue };
+            let Some(m) = list.contents.meta_items.get(i) else { continue };
+            if m.status_code() >= 400 {
+                continue;
+            }
+            let a = &m.attributes;
+            let owner = m.owner_username();
+            let mut subtitle =
+                if owner == me || owner.is_empty() { "Yours".to_string() } else { format!("by {owner}") };
+            if m.has_length() {
+                subtitle.push_str(&format!(" • {} songs", m.length()));
+            }
+            out.push(Collection {
+                source: Source::Spotify,
+                kind: CollectionKind::Playlist,
+                id: id.to_string(),
+                title: a.name().to_string(),
+                subtitle,
+                artist: None,
+                art: playlist_cover(a),
+                spotify_uri: None,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Made For You, as Spotify's own apps show it: titled shelves of playlists.
+    pub async fn made_for_you(&self) -> Result<Vec<(String, Vec<Collection>)>> {
+        let vars = json!({
+            "uri": MADE_FOR_YOU_PAGE,
+            "pagePagination": { "offset": 0, "limit": 20 },
+            "sectionPagination": { "offset": 0, "limit": 20 },
+            "browseEndUserIntegration": "INTEGRATION_WEB_PLAYER",
+            "includeEpisodeContentRatingsV2": false,
+        });
+        let page = self.pathfinder("browsePage", BROWSE_PAGE, vars).await?;
+        let browse = &page["data"]["browse"];
+        if browse["__typename"] != "BrowseSectionContainer" {
+            bail!("Spotify didn't send Made For You ({}). hum may need an update.", browse["__typename"]);
+        }
+        let mut shelves = Vec::new();
+        for sec in browse["sections"]["items"].as_array().into_iter().flatten() {
+            let title = sec["data"]["title"]["transformedLabel"]
+                .as_str()
+                .or(sec["data"]["title"]["text"].as_str())
+                .unwrap_or("")
+                .to_string();
+            let lists: Vec<Collection> = sec["sectionItems"]["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|it| &it["content"]["data"])
+                .filter(|d| d["__typename"] == "Playlist")
+                .filter_map(made_for_you_row)
+                .collect();
+            if !lists.is_empty() {
+                shelves.push((title, lists));
+            }
+        }
+        Ok(shelves)
+    }
+
+    pub async fn collection_tracks(&self, c: &Collection) -> Result<Vec<Track>> {
+        let uris: Vec<String> = match c.kind {
+            CollectionKind::Album => {
+                let uri = format!("spotify:album:{}", c.id);
+                let albums = self.meta::<Album>(ExtensionKind::ALBUM_V4, std::slice::from_ref(&uri)).await?;
+                let album = albums.get(&uri).context("Spotify didn't send this album")?;
+                album.tracks().map(|t| t.to_uri()).collect()
+            }
+            CollectionKind::Playlist => {
+                let s = self.s().await?;
+                let at = |len: usize| {
+                    format!(
+                        "/playlist/v2/playlist/{}?decorate=revision,attributes,length,owner&from=0&length={len}",
+                        c.id
+                    )
+                };
+                let get = |path: String| {
+                    let s = s.clone();
+                    async move {
+                        let b = s.spclient().request(&http::Method::GET, &path, None, None).await.map_err(err)?;
+                        Ok::<_, anyhow::Error>(SelectedListContent::parse_from_bytes(&b)?)
+                    }
+                };
+                let total = get(at(1)).await?.length().max(1) as usize;
+                let all = get(at(total)).await?;
+                all.contents
+                    .items
+                    .iter()
+                    .map(|i| i.uri().to_string())
+                    .filter(|u| u.starts_with("spotify:track:"))
+                    .collect()
+            }
+        };
+        let meta = self.tracks(&uris).await?;
+        Ok(uris.iter().filter_map(|u| meta.get(u).cloned()).collect())
+    }
+
+    pub async fn search(&self, query: &str) -> Result<(Vec<Track>, Vec<Collection>)> {
+        let vars = json!({
+            "searchTerm": query, "offset": 0, "limit": 10, "numberOfTopResults": 5,
+            "includeAudiobooks": false, "includeArtistHasConcertsField": false, "includePreReleases": false,
+            "includeLocalConcertsField": false, "includeAuthors": false,
+        });
+        let res = self.pathfinder("searchDesktop", SEARCH_DESKTOP, vars).await?;
+        let s = &res["data"]["searchV2"];
+        let pick = |list: &Value, path: &[&str]| -> Vec<String> {
+            list["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|it| path.iter().fold(it, |v, k| &v[*k])["uri"].as_str().map(String::from))
+                .collect()
+        };
+        let track_uris = pick(&s["tracksV2"], &["item", "data"]);
+        let album_uris = pick(&s["albumsV2"], &["data"]);
+        let tracks = self.tracks(&track_uris).await?;
+        let albums = self.meta::<Album>(ExtensionKind::ALBUM_V4, &album_uris).await?;
+        Ok((
+            track_uris.iter().filter_map(|u| tracks.get(u).cloned()).collect(),
+            album_uris.iter().filter_map(|u| albums.get(u)).map(album_row).collect(),
+        ))
+    }
+
+    async fn tracks(&self, uris: &[String]) -> Result<HashMap<String, Track>> {
+        let meta = self.meta::<librespot_metadata::Track>(ExtensionKind::TRACK_V4, uris).await?;
+        Ok(meta.iter().map(|(u, t)| (u.clone(), track_row(t))).collect())
+    }
+
+    /// Catalogue metadata for many items, a hundred per request.
+    async fn meta<T: Metadata>(&self, kind: ExtensionKind, uris: &[String]) -> Result<HashMap<String, T>> {
+        let s = self.s().await?;
+        let mut out = HashMap::new();
+        for batch in uris.chunks(META_BATCH) {
+            let req = BatchedEntityRequest {
+                entity_request: batch
+                    .iter()
+                    .map(|u| EntityRequest {
+                        entity_uri: u.clone(),
+                        query: vec![ExtensionQuery { extension_kind: EnumOrUnknown::new(kind), ..Default::default() }],
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            let resp = s.spclient().get_extended_metadata(req).await.map_err(err)?;
+            for arr in resp.extended_metadata {
+                for d in arr.extension_data {
+                    let (Some(any), Ok(uri)) = (d.extension_data.as_ref(), SpotifyUri::from_uri(&d.entity_uri)) else {
+                        continue;
+                    };
+                    let Ok(msg) = T::Message::parse_from_bytes(&any.value) else { continue };
+                    if let Ok(item) = T::parse(&msg, &uri) {
+                        out.insert(d.entity_uri.clone(), item);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// A Pathfinder query, trying each known hash until one isn't retired.
+    async fn pathfinder(&self, op: &str, hashes: &[&str], vars: Value) -> Result<Value> {
+        let s = self.s().await?;
+        let mut last = None;
+        for hash in hashes {
+            match s.spclient().pathfinder_query(op, hash, vars.clone()).await {
+                Ok(v) => return Ok(v),
+                Err(e) if e.kind == librespot_core::error::ErrorKind::FailedPrecondition => last = Some(e),
+                Err(e) => return Err(err(e)),
+            }
+        }
+        Err(anyhow!(
+            "Spotify retired the query hum uses for {op}{}. hum needs an update.",
+            last.map(|e| format!(" ({e})")).unwrap_or_default()
+        ))
+    }
+}
+
+fn err(e: librespot_core::Error) -> anyhow::Error {
+    anyhow!("Spotify: {e}")
+}
+
+fn cover_url(imgs: &librespot_metadata::image::Images) -> Option<String> {
+    let i = imgs
+        .iter()
+        .filter(|i| (250..=640).contains(&i.width))
+        .min_by_key(|i| i.width)
+        .or_else(|| imgs.iter().max_by_key(|i| i.width))?;
+    Some(format!("https://i.scdn.co/image/{}", i.id.to_base16()))
+}
+
+fn track_row(t: &librespot_metadata::Track) -> Track {
+    Track {
+        source: Source::Spotify,
+        id: t.id.to_uri(),
+        title: t.name.clone(),
+        artist: t.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "),
+        album: t.album.name.clone(),
+        duration_ms: Some(t.duration.max(0) as u64),
+        art: cover_url(&t.album.covers),
+    }
+}
+
+fn album_row(a: &Album) -> Collection {
+    let artist = a.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
+    let year = a.date.as_utc().year();
+    Collection {
+        source: Source::Spotify,
+        kind: CollectionKind::Album,
+        id: a.id.to_id(),
+        title: a.name.clone(),
+        subtitle: if year > 1 { format!("{artist} • {year}") } else { artist.clone() },
+        artist: Some(artist),
+        art: cover_url(&a.covers),
+        spotify_uri: None,
+    }
+}
+
+fn playlist_cover(a: &librespot_protocol::playlist4_external::ListAttributes) -> Option<String> {
+    let rank = |n: &str| match n {
+        "large" => 0,
+        "default" => 1,
+        "xlarge" => 2,
+        _ => 3,
+    };
+    if let Some(p) = a.picture_size.iter().min_by_key(|p| rank(p.target_name())) {
+        return Some(p.url().to_string());
+    }
+    let pic = a.picture();
+    (!pic.is_empty())
+        .then(|| format!("https://i.scdn.co/image/{}", pic.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+}
+
+fn made_for_you_row(d: &Value) -> Option<Collection> {
+    let uri = d["uri"].as_str()?;
+    let id = uri.strip_prefix("spotify:playlist:")?;
+    Some(Collection {
+        source: Source::Spotify,
+        kind: CollectionKind::Playlist,
+        id: id.to_string(),
+        title: d["name"].as_str().unwrap_or("Untitled").to_string(),
+        subtitle: plain_text(d["description"].as_str().unwrap_or("")),
+        artist: None,
+        art: d["images"]["items"][0]["sources"][0]["url"].as_str().map(String::from),
+        // The DJ has no song list of its own; Soloist plays it as a whole.
+        spotify_uri: (uri == DJ).then(|| uri.to_string()),
+    })
+}
+
+/// Descriptions link artists as `<a href=…>Name</a>` and escape a few characters.
+fn plain_text(html: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#x27;", "'")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn descriptions_lose_links_and_escapes() {
+        assert_eq!(super::plain_text("With <a href=\"spotify:artist:1\">Mili</a> &amp; Kerusu"), "With Mili & Kerusu");
+    }
+}

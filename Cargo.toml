@@ -1,0 +1,49 @@
+[package]
+name = "hum"
+version = "0.1.0"
+edition = "2024"
+description = "Your YouTube Music and Spotify libraries in one terminal player"
+license = "MIT"
+repository = "https://github.com/bitknox/hum"
+readme = "README.md"
+keywords = ["music", "spotify", "youtube-music", "tui", "terminal"]
+categories = ["command-line-utilities", "multimedia::audio"]
+exclude = ["docs/assets", "tools"]
+
+[dependencies]
+anyhow = "1.0.105"
+base64 = "0.23.1"
+dirs = "7.0.0"
+futures = "0.3.34"
+http = "1"
+image = "0.25"
+libc = "0.2"
+# Spotify's own sign-in and internal API (Made For You, library, search), through
+# spotatui's maintained librespot fork: upstream 0.8.0 predates Spotify's 2026
+# login changes. Pinned so the crates move together. Playback stays on Soloist.
+librespot-core = { version = "=0.8.9", package = "spotatui-librespot-core", default-features = false, features = ["rustls-tls-webpki-roots"] }
+librespot-oauth = { version = "=0.8.9", package = "spotatui-librespot-oauth", default-features = false }
+librespot-metadata = { version = "=0.8.9", package = "spotatui-librespot-metadata", default-features = false }
+librespot-protocol = { version = "=0.8.9", package = "spotatui-librespot-protocol", default-features = false }
+protobuf = "3.7"
+objc = "0.2.7"
+open = "5.4.5"
+rand = "0.10.4"
+ratatui = "0.30"
+ratatui-image = { version = "12", default-features = false, features = ["crossterm", "image-defaults"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "query", "form", "gzip", "http2"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+sha1 = "0.11.0"
+sha2 = "0.11.3"
+souvlaki = "0.9"
+tokio = { version = "1.54.1", features = ["full"] }
+tokio-tungstenite = "0.30"
+toml = "1.2.3"
+toml_edit = "0.25.21"
+unicode-width = "0.2"
+url = "2.5.9"
+
+[profile.release]
+lto = "thin"
+strip = true
