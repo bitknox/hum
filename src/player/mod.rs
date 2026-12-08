@@ -67,8 +67,7 @@ pub fn unregister_child(pid: Option<u32>) {
 pub fn kill_children() {
     if let Ok(c) = CHILDREN.lock() {
         for &pid in c.iter() {
-            // SAFETY: plain signal to a child we started.
-            unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+            crate::platform::terminate(pid);
         }
     }
 }

@@ -3,7 +3,7 @@
 
 use ratatui::style::{Color, Modifier, Style};
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Clone, Copy)]
 pub struct Theme {
@@ -89,29 +89,9 @@ pub fn background_is_light() -> Option<bool> {
     out.write_all(b"\x1b]11;?\x1b\\").ok()?;
     out.flush().ok()?;
 
-    let mut buf = Vec::new();
-    let deadline = Instant::now() + Duration::from_millis(200);
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            break;
-        }
-        let mut pfd = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
-        // SAFETY: one valid pollfd on stdin.
-        if unsafe { libc::poll(&mut pfd, 1, left.as_millis() as i32) } <= 0 {
-            break;
-        }
-        let mut chunk = [0u8; 64];
-        // SAFETY: reading into a local buffer of the given length.
-        let n = unsafe { libc::read(0, chunk.as_mut_ptr().cast(), chunk.len()) };
-        if n <= 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n as usize]);
-        if buf.ends_with(b"\x07") || buf.ends_with(b"\x1b\\") {
-            break;
-        }
-    }
+    let buf = crate::platform::read_terminal_reply(Duration::from_millis(200), |b| {
+        b.ends_with(b"\x07") || b.ends_with(b"\x1b\\")
+    });
 
     let text = String::from_utf8_lossy(&buf);
     let rgb = text.split("rgb:").nth(1)?;

@@ -977,7 +977,10 @@ impl App {
                 Some(m) => m.play(&t.id),
                 None => {
                     self.now.state = PlayState::Idle;
-                    self.say(Kind::Error, "YouTube playback needs mpv. Install it with `brew install mpv`.");
+                    self.say(
+                        Kind::Error,
+                        format!("YouTube Music playback needs mpv. {}.", crate::platform::install_hint("mpv")),
+                    );
                 }
             },
             Source::Spotify => match &self.soloist {
@@ -1184,9 +1187,9 @@ impl App {
                 }
                 self.fails_in_row += 1;
                 let hint = if s == Source::YouTube && self.fails_in_row >= 2 {
-                    " If this keeps happening, run `brew upgrade yt-dlp`."
+                    format!(" If this keeps happening, {}.", crate::platform::upgrade_hint("yt-dlp"))
                 } else {
-                    ""
+                    String::new()
                 };
                 self.say(Kind::Error, format!("Couldn't play {title}: {why}.{hint}"));
                 if self.now.context.is_none() && self.fails_in_row < 4 && self.queue.advance(false).is_some() {

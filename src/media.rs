@@ -1,5 +1,7 @@
-//! macOS Now Playing and media keys through souvlaki. The keys only arrive
-//! while the main thread runs an AppKit event loop (see main.rs).
+//! Media keys and the system's Now Playing through souvlaki: macOS Now
+//! Playing (the keys only arrive while the main thread runs AppKit's event
+//! loop, see platform.rs) and MPRIS on Linux. Windows needs a window handle
+//! hum doesn't have, so there `Media::new` gives None and hum runs without.
 
 use crate::model::Track;
 use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig};
@@ -24,7 +26,7 @@ impl Media {
         Some(Self { controls, track_id: None, state: None })
     }
 
-    /// Tell macOS what is playing. Cheap to call often: it only talks to the
+    /// Tell the system what is playing. Cheap to call often: it only talks to the
     /// system when something changed.
     pub fn update(&mut self, track: Option<&Track>, playing: bool, pos_ms: u64, force: bool) {
         let id = track.map(|t| t.id.clone());
@@ -64,6 +66,9 @@ impl Media {
     }
 
     pub fn set_shuffle(&mut self, on: bool) {
+        #[cfg(target_os = "macos")]
         let _ = self.controls.set_shuffle(Some(on));
+        #[cfg(not(target_os = "macos"))]
+        let _ = on;
     }
 }

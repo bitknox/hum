@@ -4,7 +4,7 @@ use crate::config::{self, Config};
 use crate::spotify::{self, Spotify};
 use crate::youtube::{self, YouTube};
 use anyhow::{Context, Result, anyhow, bail};
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -90,7 +90,7 @@ pub async fn youtube_cookies(browser: &str) -> Result<usize> {
         .stdin(Stdio::null())
         .output()
         .await
-        .context("couldn't run yt-dlp. Install it with `brew install yt-dlp`")?;
+        .with_context(|| format!("couldn't run yt-dlp. {}", crate::platform::install_hint("yt-dlp")))?;
 
     let text = std::fs::read_to_string(&tmp).unwrap_or_default();
     let _ = std::fs::remove_file(&tmp);
@@ -160,28 +160,6 @@ pub async fn login_spotify() -> Result<()> {
 
 // ------------------------------------------------------------- Soloist --
 
-/// Read a line from the terminal without echoing it.
-fn read_secret(prompt: &str) -> Result<String> {
-    print!("{prompt}");
-    std::io::stdout().flush()?;
-    // SAFETY: termios calls on stdin with a zeroed struct filled by tcgetattr.
-    let mut old: libc::termios = unsafe { std::mem::zeroed() };
-    let tty = unsafe { libc::tcgetattr(0, &mut old) } == 0;
-    if tty {
-        let mut quiet = old;
-        quiet.c_lflag &= !libc::ECHO;
-        unsafe { libc::tcsetattr(0, libc::TCSANOW, &quiet) };
-    }
-    let mut line = String::new();
-    let r = std::io::stdin().lock().read_line(&mut line);
-    if tty {
-        unsafe { libc::tcsetattr(0, libc::TCSANOW, &old) };
-        println!();
-    }
-    r?;
-    Ok(line.trim().to_string())
-}
-
 /// Hand the API key to `soloist setup-api-key` on stdin. The key never
 /// appears on a command line or in hum's own files.
 pub fn set_soloist_key(bin: &Path, key: &str) -> Result<()> {
@@ -221,7 +199,7 @@ pub fn login_soloist() -> Result<()> {
     std::fs::create_dir_all(&dir)?;
     std::fs::create_dir_all(&cache)?;
 
-    let key = read_secret("Paste your Soloist API key (it won't show) and press enter: ")?;
+    let key = crate::platform::read_secret("Paste your Soloist API key (it won't show) and press enter: ")?;
     if key.is_empty() {
         bail!("no key entered");
     }
@@ -276,11 +254,7 @@ pub async fn install_soloist(dest: &Path) -> Result<String> {
     }
     let _ = std::fs::remove_file(dest);
     std::fs::rename(&found, dest)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o755))?;
-    }
+    crate::platform::make_executable(dest)?;
     let _ = std::fs::remove_dir_all(&work);
 
     let out = tokio::process::Command::new(dest).arg("-V").stderr(Stdio::null()).output().await;
@@ -336,11 +310,11 @@ pub async fn doctor() -> Result<()> {
         println!("YouTube Music");
         match version_of("mpv", "--version") {
             Some(v) => line(Some(true), v),
-            None => line(Some(false), "mpv not found. Run `brew install mpv`."),
+            None => line(Some(false), format!("mpv not found. {}.", crate::platform::install_hint("mpv"))),
         }
         match version_of("yt-dlp", "--version") {
             Some(v) => line(Some(true), format!("yt-dlp {v}")),
-            None => line(Some(false), "yt-dlp not found. Run `brew install yt-dlp`."),
+            None => line(Some(false), format!("yt-dlp not found. {}.", crate::platform::install_hint("yt-dlp"))),
         }
         match YouTube::new(&cfg.cookies_path()) {
             Err(_) => line(Some(false), "Not signed in. Run `hum login youtube --browser <browser>`."),

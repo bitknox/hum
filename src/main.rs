@@ -5,6 +5,7 @@ mod config;
 mod media;
 mod model;
 mod motion;
+mod platform;
 mod player;
 mod queue;
 mod settings;
@@ -98,8 +99,8 @@ fn run_tui() -> Result<()> {
     setup::init_config()?;
     let cfg = config::Config::load()?;
 
-    // The player runs on its own thread; the main thread belongs to macOS so
-    // media keys and Now Playing work.
+    // The player runs on its own thread; the main thread belongs to the system
+    // (on macOS, media keys and Now Playing need it).
     std::thread::spawn(move || {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tui(cfg)));
         ratatui::restore();
@@ -114,7 +115,7 @@ fn run_tui() -> Result<()> {
         };
         std::process::exit(code);
     });
-    macos::run_event_loop()
+    platform::run_main_loop()
 }
 
 fn tui(cfg: config::Config) -> Result<()> {
@@ -150,26 +151,4 @@ fn tui(cfg: config::Config) -> Result<()> {
     let r = rt.block_on(app::run(cfg, theme, auto_light, picker, terminal, tx, rx));
     rt.shutdown_timeout(std::time::Duration::from_millis(200));
     r
-}
-
-#[allow(unexpected_cfgs)]
-mod macos {
-    use objc::runtime::{BOOL, Object};
-    use objc::{class, msg_send, sel, sel_impl};
-
-    #[link(name = "AppKit", kind = "framework")]
-    unsafe extern "C" {}
-
-    /// Run AppKit's event loop. hum stays out of the Dock and the app switcher.
-    pub fn run_event_loop() -> ! {
-        // SAFETY: standard NSApplication setup on the main thread.
-        unsafe {
-            let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
-            let _: BOOL = msg_send![app, setActivationPolicy: 1isize];
-            let _: () = msg_send![app, run];
-        }
-        loop {
-            std::thread::park();
-        }
-    }
 }

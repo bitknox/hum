@@ -137,22 +137,9 @@ impl Soloist {
 /// A Soloist left behind by a crash holds hum's data folder; stop it.
 fn stop_stale(dir: &std::path::Path) {
     let Ok(text) = std::fs::read_to_string(dir.join("soloist.pid")) else { return };
-    let Ok(pid) = text.trim().parse::<i32>() else { return };
-    let is_soloist = std::process::Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "comm="])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).contains("soloist"))
-        .unwrap_or(false);
-    if !is_soloist {
-        return;
-    }
-    // SAFETY: signals to a process we just identified as a stale soloist.
-    unsafe { libc::kill(pid, libc::SIGTERM) };
-    for _ in 0..20 {
-        std::thread::sleep(Duration::from_millis(100));
-        if unsafe { libc::kill(pid, 0) } != 0 {
-            return;
-        }
+    let Ok(pid) = text.trim().parse::<u32>() else { return };
+    if crate::platform::process_name(pid).is_some_and(|n| n.contains("soloist")) {
+        crate::platform::terminate_and_wait(pid);
     }
 }
 

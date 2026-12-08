@@ -5,13 +5,13 @@
 use super::{Events, Kind, PlayerEvent, register_child, unregister_child};
 use crate::config::{self, Config};
 use crate::model::Source;
+use crate::platform::{self, IpcWriter};
 use crate::youtube::watch_url;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 
 enum Cmd {
@@ -29,7 +29,8 @@ pub struct Mpv {
 
 impl Mpv {
     pub fn spawn(cfg: &Config, events: Events) -> Result<Self> {
-        let sock = std::env::temp_dir().join(format!("hum-mpv-{}.sock", std::process::id()));
+        let sock = platform::mpv_ipc_path();
+        #[cfg(unix)]
         let _ = std::fs::remove_file(&sock);
         std::fs::create_dir_all(config::data_dir())?;
 
@@ -59,7 +60,7 @@ impl Mpv {
         }
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
 
-        let child = cmd.spawn().context("couldn't start mpv. Install it with `brew install mpv`")?;
+        let child = cmd.spawn().with_context(|| format!("couldn't start mpv. {}", platform::install_hint("mpv")))?;
         let pid = child.id();
         register_child(pid);
 
@@ -93,7 +94,7 @@ impl Mpv {
     }
 }
 
-async fn send(w: &mut tokio::net::unix::OwnedWriteHalf, v: Value) -> Result<()> {
+async fn send(w: &mut IpcWriter, v: Value) -> Result<()> {
     let mut line = serde_json::to_vec(&v)?;
     line.push(b'\n');
     w.write_all(&line).await?;
@@ -108,7 +109,7 @@ async fn run(
 ) -> Result<()> {
     let mut tries = 0;
     let stream = loop {
-        match UnixStream::connect(&sock).await {
+        match platform::mpv_ipc_connect(&sock).await {
             Ok(s) => break s,
             Err(_) if tries < 50 => {
                 tries += 1;
@@ -117,8 +118,9 @@ async fn run(
             Err(e) => return Err(e).context("mpv's IPC socket never appeared"),
         }
     };
+    #[cfg(unix)]
     let _ = std::fs::remove_file(&sock);
-    let (r, mut w) = stream.into_split();
+    let (r, mut w) = stream;
     let mut lines = BufReader::new(r).lines();
     send(&mut w, json!({ "command": ["observe_property", 1, "time-pos"] })).await?;
     send(&mut w, json!({ "command": ["observe_property", 2, "pause"] })).await?;

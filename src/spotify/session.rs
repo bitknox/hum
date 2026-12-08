@@ -43,11 +43,7 @@ fn dir() -> PathBuf {
 fn cache() -> Result<Cache> {
     let dir = dir();
     std::fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-    }
+    crate::platform::make_private_dir(&dir);
     Cache::new(Some(&dir), None, None, None).context("opening hum's Spotify sign-in")
 }
 
