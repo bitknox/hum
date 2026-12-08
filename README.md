@@ -1,6 +1,11 @@
 <div align="center">
 
-<h1>hum</h1>
+<h1>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo/hum-dark.svg">
+  <img src="docs/assets/logo/hum-light.svg" width="200" alt="hum">
+</picture>
+</h1>
 
 <h3>Your YouTube Music and Spotify libraries in one terminal player.</h3>
 
