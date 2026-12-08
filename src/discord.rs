@@ -13,7 +13,7 @@ use tokio::sync::watch;
 
 /// hum's application on Discord. Its name is what Discord shows after
 /// "Listening to", and its "hum" art asset stands in for missing covers.
-pub const CLIENT_ID: &str = "";
+pub const CLIENT_ID: &str = "1580007214872010957";
 
 const RETRY: Duration = Duration::from_secs(20);
 /// Discord allows five status changes per 20 seconds.
@@ -243,6 +243,27 @@ mod tests {
         assert_eq!(a["timestamps"]["end"], 331_000);
         assert_eq!(a["buttons"][0]["url"], "https://open.spotify.com/track/67Hna13dNDkZvBpTXRIaOJ");
         assert_eq!(a["assets"]["large_image"], "https://i.scdn.co/image/ab67616d0000b273");
+    }
+
+    /// Shows a song in the Discord status of whoever runs it, for 15 seconds.
+    /// `cargo test discord_live -- --ignored --nocapture` with Discord open.
+    #[tokio::test]
+    #[ignore]
+    async fn discord_live() {
+        let (mut r, mut w) = connect().await.expect("Discord isn't running, or it refused hum's application id");
+        let p = Presence {
+            track: Track {
+                art: Some("https://i.scdn.co/image/ab67616d0000b273d6e1e3b2fa4ec0c6d2a8c5a3".into()),
+                ..song(Source::Spotify, "spotify:track:67Hna13dNDkZvBpTXRIaOJ")
+            },
+            started_ms: now_ms() - 42_000,
+        };
+        write(&mut w, 1, &set_activity(Some(&p))).await.unwrap();
+        let mut buf = Vec::new();
+        read(&mut r, &mut buf).await.unwrap();
+        println!("Discord answered: {}", String::from_utf8_lossy(&buf));
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        write(&mut w, 1, &set_activity(None)).await.unwrap();
     }
 
     #[test]

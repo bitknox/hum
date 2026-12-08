@@ -76,15 +76,18 @@ Also in hum:
   then shows what Spotify plays next.
 - Covers show as real images in terminals with image support, such as Ghostty, Kitty, WezTerm
   and iTerm2.
-- Media keys work, and the song shows in the system's Now Playing.
+- Media keys work, and the song shows in the system's Now Playing (macOS and Linux).
+- Your Discord status shows what's playing, with the cover and a link to the song, while the
+  Discord app is open. Settings turns it off.
 - The colours follow your terminal's theme, light or dark.
 - Titles too long for their column scroll after a pause, and the tab underline glides between
   tabs. Settings turns either off.
 
 ## Install
 
-hum runs on macOS with Apple silicon today. The Linux and Windows ports are in progress: Soloist
-has builds for both, and the platform code is being moved behind one seam.
+hum runs on macOS, Linux and Windows. Spotify needs Soloist, which Spotify builds for Macs with
+Apple silicon, Linux (x86-64 and ARM) and Windows (x86-64). On an Intel Mac, hum plays YouTube
+Music only.
 
 There are no release builds yet. Install from source with a recent Rust toolchain:
 
@@ -92,11 +95,16 @@ There are no release builds yet. Install from source with a recent Rust toolchai
 cargo install --git https://github.com/bitknox/hum
 ```
 
-YouTube Music needs mpv, yt-dlp and Deno (yt-dlp runs YouTube's player code in it):
+YouTube Music needs mpv, yt-dlp and Deno (yt-dlp runs YouTube's player code in it). On macOS:
 
 ```sh
 brew install mpv yt-dlp deno
 ```
+
+On Linux, install them with your package manager. Distribution packages of yt-dlp often lag
+behind YouTube's changes, so a recent release from [yt-dlp's
+page](https://github.com/yt-dlp/yt-dlp#installation) is safer. On Windows, install them with
+Scoop or winget so they're on the `PATH`.
 
 Spotify needs a Premium account and an API key for Soloist. hum downloads Soloist from
 Spotify the first time it starts and updates it before each build expires.
@@ -111,8 +119,11 @@ hum doctor                           # checks every part and says what's missing
 hum
 ```
 
-The config lives in `~/.config/hum/config.toml`. Every option is in the file with a comment,
-and Settings changes most of them.
+The config lives in `~/.config/hum/config.toml` (`%APPDATA%\hum\config.toml` on Windows).
+Every option is in the file with a comment, and Settings changes most of them.
+
+On Windows, media keys and the system's Now Playing don't work yet, and the theme can't follow
+the terminal's background, so set `theme = "light"` if yours is light.
 
 ## Keys
 
