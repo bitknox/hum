@@ -78,11 +78,11 @@ fn home() -> PathBuf {
 }
 
 pub fn config_dir() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config")).join("hum")
+    crate::platform::config_dir()
 }
 
 pub fn data_dir() -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/share")).join("hum")
+    crate::platform::data_dir()
 }
 
 pub fn config_path() -> PathBuf {
@@ -114,7 +114,7 @@ pub fn soloist_data_dir() -> PathBuf {
 }
 
 pub fn soloist_cache_dir() -> PathBuf {
-    dirs::cache_dir().unwrap_or_else(|| home().join("Library/Caches")).join("hum/soloist")
+    dirs::cache_dir().unwrap_or_else(|| home().join(".cache")).join("hum").join("soloist")
 }
 
 /// Set one value in config.toml, keeping the rest of the file (comments
@@ -149,12 +149,11 @@ pub fn save(path: &[&str], value: impl Into<toml_edit::Value>) -> Result<()> {
 /// Write a file only the current user can read.
 pub fn write_private(path: &std::path::Path, contents: &[u8]) -> Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("tmp");
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+    let mut f = crate::platform::create_private(&tmp)?;
     f.write_all(contents)?;
     drop(f);
     std::fs::rename(&tmp, path)?;
