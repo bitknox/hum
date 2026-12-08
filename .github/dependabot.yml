@@ -1,0 +1,36 @@
+# One pull request a week for each ecosystem, so updates arrive in one batch.
+version: 2
+
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Copenhagen
+    open-pull-requests-limit: 1
+    # A release has a week to show a problem before it is proposed. Security updates don't wait.
+    cooldown:
+      default-days: 7
+    groups:
+      cargo:
+        patterns: ["*"]
+        # The librespot fork's crates are pinned together and move as one.
+        exclude-patterns: ["spotatui-librespot-*"]
+      librespot:
+        patterns: ["spotatui-librespot-*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Copenhagen
+    open-pull-requests-limit: 1
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

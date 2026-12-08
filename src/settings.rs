@@ -1,0 +1,639 @@
+//! The Settings page: accounts, the player, and hum's few options. Every
+//! change is written to config.toml straight away. Sign-ins and downloads run
+//! in the background while the page shows their progress.
+
+use crate::app::{App, AppMsg, PageKey, PlayState, first_line};
+use crate::config;
+use crate::model::Source;
+use crate::player::mpv::Mpv;
+use crate::player::soloist::Soloist;
+use crate::player::{Kind, SoloistState};
+use crate::spotify::{self, Spotify};
+use crate::theme::Theme;
+use anyhow::anyhow;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::collections::HashSet;
+use std::future::Future;
+use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Item {
+    UseYouTube,
+    YouTubeAccount,
+    Browser,
+    Audio,
+    UseSpotify,
+    SpotifyAccount,
+    Player,
+    ApiKey,
+    DeviceName,
+    Theme,
+    ScrollText,
+    Motion,
+}
+
+pub enum Line {
+    Header(&'static str, Option<Source>),
+    Item(Item),
+    Gap,
+}
+
+pub const LINES: &[Line] = &[
+    Line::Header("YOUTUBE MUSIC", Some(Source::YouTube)),
+    Line::Item(Item::UseYouTube),
+    Line::Item(Item::YouTubeAccount),
+    Line::Item(Item::Browser),
+    Line::Item(Item::Audio),
+    Line::Gap,
+    Line::Header("SPOTIFY", Some(Source::Spotify)),
+    Line::Item(Item::UseSpotify),
+    Line::Item(Item::SpotifyAccount),
+    Line::Item(Item::Player),
+    Line::Item(Item::ApiKey),
+    Line::Item(Item::DeviceName),
+    Line::Gap,
+    Line::Header("LOOK", None),
+    Line::Item(Item::Theme),
+    Line::Item(Item::ScrollText),
+    Line::Item(Item::Motion),
+];
+
+pub fn items() -> Vec<Item> {
+    LINES.iter().filter_map(|l| if let Line::Item(i) = l { Some(*i) } else { None }).collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Job {
+    YouTubeLogin,
+    SpotifyLogin,
+    SoloistInstall,
+    SoloistKey,
+}
+
+/// yt-dlp browser names and how hum shows them.
+pub const BROWSERS: &[(&str, &str)] = &[
+    ("chrome", "Chrome"),
+    ("firefox", "Firefox"),
+    ("safari", "Safari"),
+    ("brave", "Brave"),
+    ("edge", "Edge"),
+    ("zen", "Zen"),
+    ("chromium", "Chromium"),
+    ("vivaldi", "Vivaldi"),
+    ("opera", "Opera"),
+];
+
+const PREMIUM_FORMAT: &str = "141/bestaudio";
+const BEST_FORMAT: &str = "bestaudio";
+
+#[derive(Default)]
+pub struct Settings {
+    /// Index into `items()`.
+    pub sel: usize,
+    pub offset: usize,
+    /// The field being typed into, with what's typed so far.
+    pub edit: Option<(Item, String)>,
+    pub jobs: HashSet<Job>,
+    pub spotify_name: Option<String>,
+    /// The pairing code of a Spotify sign-in in progress.
+    pub spotify_code: Option<String>,
+    name_asked: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Plain,
+    Dim,
+    Ok,
+    Warn,
+    Error,
+    Busy,
+}
+
+pub struct View {
+    pub label: &'static str,
+    pub value: String,
+    pub tone: Tone,
+    /// Enter or space steps through the values.
+    pub choice: bool,
+    /// What enter does, for the hint.
+    pub action: Option<&'static str>,
+    pub secret: bool,
+}
+
+fn view(label: &'static str, value: impl Into<String>, tone: Tone) -> View {
+    View { label, value: value.into(), tone, choice: false, action: None, secret: false }
+}
+
+fn source_of(item: Item) -> Option<Source> {
+    match item {
+        Item::YouTubeAccount | Item::Browser | Item::Audio => Some(Source::YouTube),
+        Item::SpotifyAccount | Item::Player | Item::ApiKey | Item::DeviceName => Some(Source::Spotify),
+        _ => None,
+    }
+}
+
+impl App {
+    fn browser(&self) -> (usize, &'static str, &'static str) {
+        let name = self.cfg.youtube.browser.as_deref().unwrap_or("chrome");
+        let i = BROWSERS.iter().position(|(k, _)| *k == name).unwrap_or(0);
+        (i, BROWSERS[i].0, BROWSERS[i].1)
+    }
+
+    fn source_on(&self, s: Source) -> bool {
+        match s {
+            Source::YouTube => self.cfg.youtube.enabled,
+            Source::Spotify => self.cfg.spotify.enabled,
+        }
+    }
+
+    pub fn setting_view(&self, item: Item) -> View {
+        let busy = |j: Job| self.settings.jobs.contains(&j);
+        let on_off = |label, on: bool| View {
+            choice: true,
+            action: Some("switch"),
+            ..view(label, if on { "On" } else { "Off" }, if on { Tone::Plain } else { Tone::Dim })
+        };
+        let mut v = match item {
+            Item::UseYouTube => on_off("Use YouTube Music", self.cfg.youtube.enabled),
+            Item::UseSpotify => on_off("Use Spotify", self.cfg.spotify.enabled),
+            Item::YouTubeAccount => {
+                let (_, _, browser) = self.browser();
+                let mut v = if busy(Job::YouTubeLogin) {
+                    view("Account", format!("Reading your sign-in from {browser}"), Tone::Busy)
+                } else if self.yt.is_some() {
+                    let liked = self
+                        .pages
+                        .get(&PageKey::Liked(Source::YouTube))
+                        .filter(|p| p.loaded && p.error.is_none())
+                        .map(|p| p.rows.iter().filter(|r| matches!(r, crate::model::Row::Track(_))).count());
+                    match liked {
+                        Some(n) => {
+                            view("Account", format!("Signed in · {} liked songs", crate::app::thousands(n)), Tone::Ok)
+                        }
+                        None => view("Account", "Signed in", Tone::Ok),
+                    }
+                } else if self.yt_err.as_ref().is_some_and(|e| e.title.contains("signed out")) {
+                    view("Account", "Signed out", Tone::Error)
+                } else {
+                    view("Account", "Not signed in", Tone::Error)
+                };
+                v.action = Some(if self.yt.is_some() { "sign in again" } else { "sign in" });
+                v
+            }
+            Item::Browser => View { choice: true, ..view("Sign in from", self.browser().2, Tone::Plain) },
+            Item::Audio => {
+                let f = self.cfg.youtube.format.as_str();
+                let label = match f {
+                    PREMIUM_FORMAT => "256k AAC (Premium)".to_string(),
+                    BEST_FORMAT => "Best available".to_string(),
+                    other => other.to_string(),
+                };
+                View { choice: true, ..view("Audio quality", label, Tone::Plain) }
+            }
+            Item::SpotifyAccount => {
+                let mut v = if busy(Job::SpotifyLogin) {
+                    match &self.settings.spotify_code {
+                        Some(c) => view("Account", format!("Approve in your browser · code {c}"), Tone::Busy),
+                        None => view("Account", "Asking Spotify for a code", Tone::Busy),
+                    }
+                } else if self.sp_connecting {
+                    view("Account", "Connecting", Tone::Busy)
+                } else if self.sp.is_some() {
+                    match &self.settings.spotify_name {
+                        Some(n) => view("Account", format!("Signed in as {n}"), Tone::Ok),
+                        None => view("Account", "Signed in", Tone::Ok),
+                    }
+                } else {
+                    view("Account", "Not signed in", Tone::Error)
+                };
+                v.action = Some(if self.sp.is_some() { "sign in again" } else { "sign in" });
+                v
+            }
+            Item::Player => {
+                let d = &self.cfg.spotify.device_name;
+                let mut v = if busy(Job::SoloistInstall) {
+                    view("Player", "Downloading Soloist", Tone::Busy)
+                } else {
+                    match &self.soloist_state {
+                        SoloistState::Off => view("Player", "Off", Tone::Dim),
+                        SoloistState::NotInstalled => view("Player", "Soloist isn't installed", Tone::Error),
+                        SoloistState::Starting => view("Player", "Starting Soloist", Tone::Busy),
+                        SoloistState::NeedsKey => view("Player", "Soloist needs its API key", Tone::Error),
+                        SoloistState::NeedsPairing => {
+                            view("Player", format!("In Spotify, open devices and pick {d}"), Tone::Warn)
+                        }
+                        SoloistState::Ready => view("Player", format!("Ready as {d}"), Tone::Ok),
+                        SoloistState::Failed(m) => view("Player", m.clone(), Tone::Error),
+                    }
+                };
+                v.action = Some(match &self.soloist_state {
+                    SoloistState::NotInstalled => "install",
+                    SoloistState::Failed(m) if m.contains("expired") => "update",
+                    _ => "restart",
+                });
+                v
+            }
+            Item::ApiKey => {
+                let mut v = if busy(Job::SoloistKey) {
+                    view("Soloist API key", "Saving", Tone::Busy)
+                } else {
+                    match self.soloist_state {
+                        SoloistState::NotInstalled => view("Soloist API key", "Install the player first", Tone::Dim),
+                        SoloistState::NeedsKey => view("Soloist API key", "Not set", Tone::Error),
+                        _ => view("Soloist API key", "Hidden. Enter a new one to replace it", Tone::Dim),
+                    }
+                };
+                v.action = Some("enter key");
+                v.secret = true;
+                v
+            }
+            Item::DeviceName => {
+                View { action: Some("edit"), ..view("Device name", self.cfg.spotify.device_name.clone(), Tone::Plain) }
+            }
+            Item::Theme => {
+                let label = match self.cfg.theme.as_str() {
+                    "dark" => "Dark".to_string(),
+                    "light" => "Light".to_string(),
+                    _ => format!("Auto ({})", if self.auto_light { "light" } else { "dark" }),
+                };
+                View { choice: true, ..view("Theme", label, Tone::Plain) }
+            }
+            Item::ScrollText => {
+                let label = if self.cfg.scroll_text { "On" } else { "Off" };
+                View { choice: true, ..view("Scroll long titles", label.to_string(), Tone::Plain) }
+            }
+            Item::Motion => {
+                let label = if self.cfg.motion { "On" } else { "Off" };
+                View { choice: true, ..view("Motion", label.to_string(), Tone::Plain) }
+            }
+        };
+        if source_of(item).is_some_and(|s| !self.source_on(s)) {
+            v.tone = Tone::Dim;
+            v.action = None;
+            v.choice = false;
+        }
+        v
+    }
+
+    fn persist(&mut self, path: &[&str], value: impl Into<toml_edit::Value>) {
+        if let Err(e) = config::save(path, value) {
+            self.say(Kind::Error, format!("Couldn't save the config: {}", first_line(&e)));
+        }
+    }
+
+    pub(crate) fn settings_opened(&mut self) {
+        if self.settings.name_asked || self.settings.spotify_name.is_some() {
+            return;
+        }
+        if let Some(sp) = self.sp.clone() {
+            self.settings.name_asked = true;
+            let tx = self.tx.clone();
+            tokio::spawn(async move {
+                if let Ok(n) = sp.display_name().await {
+                    let _ = tx.send(AppMsg::SpotifyName(n));
+                }
+            });
+        }
+    }
+
+    pub(crate) fn settings_refresh(&mut self) {
+        self.settings.name_asked = false;
+        self.settings.spotify_name = None;
+        self.connect_sources();
+        self.settings_opened();
+    }
+
+    /// Keys on the Settings page. Returns false for keys it leaves alone.
+    pub(crate) fn settings_key(&mut self, k: KeyEvent) -> bool {
+        let all = items();
+        let item = all[self.settings.sel.min(all.len() - 1)];
+        let choice = self.setting_view(item).choice;
+        match k.code {
+            KeyCode::Char('j') | KeyCode::Down => self.settings.sel = (self.settings.sel + 1).min(all.len() - 1),
+            KeyCode::Char('k') | KeyCode::Up => self.settings.sel = self.settings.sel.saturating_sub(1),
+            KeyCode::Char('g') | KeyCode::Home => self.settings.sel = 0,
+            KeyCode::Char('G') | KeyCode::End => self.settings.sel = all.len() - 1,
+            // ← → stay with the tabs everywhere; enter and space change values.
+            KeyCode::Enter => self.activate_setting(item),
+            KeyCode::Char(' ') if choice => self.cycle(item, 1),
+            _ => return false,
+        }
+        true
+    }
+
+    pub(crate) fn settings_edit_key(&mut self, k: KeyEvent) {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let Some((item, buf)) = &mut self.settings.edit else { return };
+        let item = *item;
+        match k.code {
+            KeyCode::Esc => self.settings.edit = None,
+            KeyCode::Enter => {
+                let text = std::mem::take(buf);
+                self.settings.edit = None;
+                self.save_edit(item, text);
+            }
+            KeyCode::Char('u') if ctrl => buf.clear(),
+            KeyCode::Backspace => {
+                buf.pop();
+            }
+            KeyCode::Char(c) if !ctrl => buf.push(c),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn settings_paste(&mut self, s: &str) {
+        if let Some((_, buf)) = &mut self.settings.edit {
+            buf.push_str(s.lines().next().unwrap_or("").trim());
+        }
+    }
+
+    fn activate_setting(&mut self, item: Item) {
+        if source_of(item).is_some_and(|s| !self.source_on(s)) {
+            let name = source_of(item).map(Source::name).unwrap_or_default();
+            self.say(Kind::Info, format!("Turn on {name} first."));
+            return;
+        }
+        match item {
+            Item::UseYouTube
+            | Item::UseSpotify
+            | Item::Browser
+            | Item::Audio
+            | Item::Theme
+            | Item::ScrollText
+            | Item::Motion => self.cycle(item, 1),
+            Item::YouTubeAccount => {
+                let (_, key, name) = self.browser();
+                self.say(Kind::Info, format!("Reading your sign-in from {name}. macOS may ask for keychain access."));
+                self.run_job(Job::YouTubeLogin, async move {
+                    crate::setup::youtube_cookies(key).await.map(|n| n.to_string())
+                });
+            }
+            Item::DeviceName => {
+                let cur = self.cfg.spotify.device_name.clone();
+                self.settings.edit = Some((Item::DeviceName, cur));
+            }
+            Item::ApiKey => {
+                if self.soloist_state == SoloistState::NotInstalled {
+                    self.say(Kind::Info, "Install the player first.");
+                    return;
+                }
+                self.settings.edit = Some((Item::ApiKey, String::new()));
+                self.say(Kind::Info, "Paste the key and press enter. It isn't shown and goes straight to Soloist.");
+            }
+            Item::SpotifyAccount => {
+                self.settings.spotify_code = None;
+                let tx = self.tx.clone();
+                self.run_job(Job::SpotifyLogin, async move {
+                    let pending = spotify::session::begin().await?;
+                    let _ = tx.send(AppMsg::SpotifyCode(pending.code().to_string()));
+                    let _ = open::that(pending.url());
+                    let session = tokio::time::timeout(Duration::from_secs(600), pending.finish())
+                        .await
+                        .map_err(|_| anyhow!("the sign-in code ran out; try again"))??;
+                    Spotify::from_session(session).display_name().await
+                });
+            }
+            Item::Player => match &self.soloist_state {
+                SoloistState::NotInstalled => self.install_soloist(),
+                SoloistState::Failed(m) if m.contains("expired") => self.install_soloist(),
+                _ => self.restart_soloist(),
+            },
+        }
+    }
+
+    fn install_soloist(&mut self) {
+        let dest = self.cfg.soloist_path();
+        self.run_job(Job::SoloistInstall, async move { crate::setup::install_soloist(&dest).await });
+    }
+
+    fn cycle(&mut self, item: Item, dir: i32) {
+        match item {
+            Item::UseYouTube => self.set_source_enabled(Source::YouTube, !self.cfg.youtube.enabled),
+            Item::UseSpotify => self.set_source_enabled(Source::Spotify, !self.cfg.spotify.enabled),
+            Item::Browser => {
+                let (i, _, _) = self.browser();
+                let n = BROWSERS.len() as i32;
+                let j = ((i as i32 + dir).rem_euclid(n)) as usize;
+                self.cfg.youtube.browser = Some(BROWSERS[j].0.to_string());
+                self.persist(&["youtube", "browser"], BROWSERS[j].0);
+            }
+            Item::Audio => {
+                let next = if self.cfg.youtube.format == PREMIUM_FORMAT { BEST_FORMAT } else { PREMIUM_FORMAT };
+                self.cfg.youtube.format = next.to_string();
+                self.persist(&["youtube", "format"], next);
+                if let Some(m) = &self.mpv {
+                    m.set_format(next);
+                }
+                self.say(Kind::Info, "Applies from the next song.");
+            }
+            Item::Theme => {
+                const ORDER: [&str; 3] = ["auto", "dark", "light"];
+                let i = ORDER.iter().position(|t| *t == self.cfg.theme).unwrap_or(0) as i32;
+                let next = ORDER[((i + dir).rem_euclid(3)) as usize];
+                self.cfg.theme = next.to_string();
+                self.persist(&["theme"], next);
+                let light = match next {
+                    "light" => true,
+                    "dark" => false,
+                    _ => self.auto_light,
+                };
+                self.theme = Theme::new(light, &self.cfg.colors);
+            }
+            Item::ScrollText => {
+                self.cfg.scroll_text = !self.cfg.scroll_text;
+                self.persist(&["scroll_text"], self.cfg.scroll_text);
+            }
+            Item::Motion => {
+                self.cfg.motion = !self.cfg.motion;
+                self.persist(&["motion"], self.cfg.motion);
+            }
+            _ => {}
+        }
+    }
+
+    fn set_source_enabled(&mut self, src: Source, on: bool) {
+        match src {
+            Source::YouTube => {
+                self.cfg.youtube.enabled = on;
+                self.persist(&["youtube", "enabled"], on);
+            }
+            Source::Spotify => {
+                self.cfg.spotify.enabled = on;
+                self.persist(&["spotify", "enabled"], on);
+            }
+        }
+        if on {
+            self.connect_sources();
+            match src {
+                Source::YouTube => self.start_mpv(),
+                Source::Spotify => self.start_soloist(),
+            }
+            self.refresh_source(src);
+        } else {
+            if self.now.source == Some(src) {
+                self.stop();
+            }
+            match src {
+                Source::YouTube => self.mpv = None,
+                Source::Spotify => {
+                    self.soloist = None;
+                    self.soloist_state = SoloistState::Off;
+                }
+            }
+            self.pages.retain(|k, _| k.source() != Some(src));
+            self.connect_sources();
+        }
+        self.build_tabs();
+    }
+
+    fn save_edit(&mut self, item: Item, text: String) {
+        let text = text.trim().to_string();
+        match item {
+            Item::DeviceName if !text.is_empty() => {
+                self.cfg.spotify.device_name = text.clone();
+                self.persist(&["spotify", "device_name"], text.as_str());
+                self.restart_soloist();
+            }
+            Item::ApiKey if !text.is_empty() => {
+                let bin = self.cfg.soloist_path();
+                self.run_job(Job::SoloistKey, async move {
+                    tokio::task::spawn_blocking(move || crate::setup::set_soloist_key(&bin, &text)).await??;
+                    Ok(String::new())
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn run_job<F>(&mut self, job: Job, fut: F)
+    where
+        F: Future<Output = anyhow::Result<String>> + Send + 'static,
+    {
+        if !self.settings.jobs.insert(job) {
+            return;
+        }
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let r = fut.await.map_err(|e| first_line(&e));
+            let _ = tx.send(AppMsg::Job(job, r));
+        });
+    }
+
+    pub(crate) fn on_job(&mut self, job: Job, r: Result<String, String>) {
+        self.settings.jobs.remove(&job);
+        match (job, r) {
+            (Job::YouTubeLogin, Ok(n)) => {
+                let n: usize = n.parse().unwrap_or(0);
+                self.say(Kind::Ok, format!("Signed in to YouTube Music · {} liked songs", crate::app::thousands(n)));
+                self.connect_sources();
+                self.refresh_source(Source::YouTube);
+                self.restart_mpv();
+            }
+            (Job::SpotifyLogin, Ok(name)) => {
+                self.settings.spotify_code = None;
+                self.say(Kind::Ok, format!("Signed in to Spotify as {name}"));
+                // Possibly another account: drop the old session.
+                self.sp = None;
+                self.connect_sources();
+                self.settings.spotify_name = Some(name);
+                self.refresh_source(Source::Spotify);
+            }
+            (Job::SoloistInstall, Ok(v)) => {
+                self.say(Kind::Ok, format!("Installed Soloist {v}").trim().to_string());
+                self.restart_soloist();
+            }
+            (Job::SoloistKey, Ok(_)) => {
+                self.say(Kind::Ok, "Saved the API key");
+                self.restart_soloist();
+            }
+            (Job::SpotifyLogin, Err(e)) => {
+                self.settings.spotify_code = None;
+                self.say(Kind::Error, format!("Spotify sign-in didn't finish: {e}"))
+            }
+            (_, Err(e)) => self.say(Kind::Error, e),
+        }
+    }
+
+    pub(crate) fn start_mpv(&mut self) {
+        let Some(ptx) = self.ptx.clone() else { return };
+        if !self.cfg.youtube.enabled || self.mpv.is_some() {
+            return;
+        }
+        match Mpv::spawn(&self.cfg, ptx) {
+            Ok(m) => self.mpv = Some(m),
+            Err(e) => self.say(Kind::Error, first_line(&e)),
+        }
+    }
+
+    pub(crate) fn start_soloist(&mut self) {
+        let Some(ptx) = self.ptx.clone() else { return };
+        if !self.cfg.spotify.enabled {
+            self.soloist_state = SoloistState::Off;
+            return;
+        }
+        if self.soloist.is_some() || self.settings.jobs.contains(&Job::SoloistInstall) {
+            return;
+        }
+        // Keep Soloist current without being asked: builds stop after 90 days.
+        let bin = self.cfg.soloist_path();
+        let managed = self.cfg.spotify.soloist.is_none();
+        let stale = bin.exists() && crate::setup::soloist_days_left(&bin).is_some_and(|d| d < 7);
+        if managed && crate::setup::soloist_url().is_some() && (!bin.exists() || stale) {
+            self.soloist_state = SoloistState::Starting;
+            self.say(
+                Kind::Info,
+                if stale { "Updating Soloist, Spotify's player…" } else { "Installing Soloist, Spotify's player…" },
+            );
+            self.run_job(Job::SoloistInstall, async move { crate::setup::install_soloist(&bin).await });
+            return;
+        }
+        match Soloist::spawn(&self.cfg, ptx) {
+            Ok(s) => {
+                self.soloist = Some(s);
+                self.soloist_state = SoloistState::Starting;
+                self.soloist_err = None;
+            }
+            Err(e) => {
+                if self.cfg.soloist_path().exists() {
+                    self.soloist_state = SoloistState::Failed(first_line(&e));
+                    self.soloist_err = Some(first_line(&e));
+                } else {
+                    self.soloist_state = SoloistState::NotInstalled;
+                    self.soloist_err = Some("Spotify playback needs Soloist. Install it in Settings.".into());
+                }
+            }
+        }
+    }
+
+    /// Stop Soloist and start it again a moment later, once the old one is gone.
+    pub(crate) fn restart_soloist(&mut self) {
+        if !self.cfg.spotify.enabled {
+            return;
+        }
+        if self.now.source == Some(Source::Spotify) {
+            self.stop();
+        }
+        self.soloist = None;
+        self.soloist_state = SoloistState::Starting;
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            let _ = tx.send(AppMsg::StartSoloist);
+        });
+    }
+
+    /// mpv reads the cookie file when it starts, so a new sign-in needs a new mpv.
+    fn restart_mpv(&mut self) {
+        let busy = self.now.source == Some(Source::YouTube) && self.now.state != PlayState::Idle;
+        if busy || !self.cfg.youtube.enabled {
+            return;
+        }
+        self.mpv = None;
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let _ = tx.send(AppMsg::StartMpv);
+        });
+    }
+}
