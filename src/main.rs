@@ -2,6 +2,7 @@
 
 mod app;
 mod config;
+mod discord;
 mod media;
 mod model;
 mod motion;

@@ -109,7 +109,7 @@ async fn run(
 ) -> Result<()> {
     let mut tries = 0;
     let stream = loop {
-        match platform::mpv_ipc_connect(&sock).await {
+        match platform::ipc_connect(&sock).await {
             Ok(s) => break s,
             Err(_) if tries < 50 => {
                 tries += 1;
