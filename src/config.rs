@@ -17,6 +17,8 @@ pub struct Config {
     pub scroll_text: bool,
     /// Small movements, like the tab underline gliding. Off makes them jump.
     pub motion: bool,
+    /// Show what's playing in your Discord status while the Discord app runs.
+    pub discord: bool,
     /// Override a colour role with an ANSI slot (0-255) or "#rrggbb":
     /// accent, live, secondary, chrome, youtube, spotify, ok, warn, error.
     pub colors: std::collections::HashMap<String, toml::Value>,
@@ -56,6 +58,7 @@ impl Default for Config {
             theme: "auto".into(),
             scroll_text: true,
             motion: true,
+            discord: true,
             colors: Default::default(),
         }
     }
@@ -166,6 +169,7 @@ volume = 70
 theme = "auto"                    # auto, dark or light
 scroll_text = true                # scroll titles that don't fit
 motion = true                     # small movements, like the tab underline gliding
+discord = true                    # show what's playing in your Discord status
 
 # [colors]                        # ANSI slot (0-255) or "#rrggbb" per role
 # accent = 4

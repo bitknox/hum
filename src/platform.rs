@@ -247,14 +247,33 @@ pub fn mpv_ipc_path() -> PathBuf {
     std::env::temp_dir().join(format!("{name}.sock"))
 }
 
-/// Connect to mpv's IPC endpoint once.
-pub async fn mpv_ipc_connect(path: &Path) -> std::io::Result<(IpcReader, IpcWriter)> {
+/// Connect once to a local IPC endpoint: a Unix socket, or a named pipe on
+/// Windows. mpv and Discord both listen on one.
+pub async fn ipc_connect(path: &Path) -> std::io::Result<(IpcReader, IpcWriter)> {
     #[cfg(unix)]
     let stream = tokio::net::UnixStream::connect(path).await?;
     #[cfg(windows)]
     let stream = tokio::net::windows::named_pipe::ClientOptions::new().open(path)?;
     let (r, w) = tokio::io::split(stream);
     Ok((Box::new(r), Box::new(w)))
+}
+
+/// Where the Discord app may be listening, most likely first: discord-ipc-0
+/// to 9 in the runtime or temp folder (and the Flatpak and Snap folders
+/// inside it on Linux), or named pipes on Windows.
+pub fn discord_ipc_paths() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    return (0..10).map(|i| PathBuf::from(format!(r"\\.\pipe\discord-ipc-{i}"))).collect();
+    #[cfg(not(windows))]
+    {
+        let base = ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"]
+            .iter()
+            .find_map(std::env::var_os)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        let dirs = [base.clone(), base.join("app/com.discordapp.Discord"), base.join("snap.discord")];
+        dirs.iter().flat_map(|d| (0..10).map(move |i| d.join(format!("discord-ipc-{i}")))).collect()
+    }
 }
 
 // -------------------------------------------------------------- install --

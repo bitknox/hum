@@ -312,6 +312,7 @@ pub struct App {
     /// Where the cover went last frame (for snapshots).
     pub art_rect: Option<Rect>,
     media: Option<Media>,
+    pub(crate) discord: Option<crate::discord::Discord>,
     media_force: bool,
     pub quit: bool,
 
@@ -405,6 +406,7 @@ impl App {
             art_color: None,
             art_rect: None,
             media: None,
+            discord: None,
             media_force: false,
             quit: false,
             settings: Settings::default(),
@@ -1266,7 +1268,7 @@ impl App {
         }
     }
 
-    /// Keep macOS Now Playing and the album art in step. Called once per loop.
+    /// Keep the system's Now Playing, Discord and the album art in step. Called once per loop.
     pub fn sync(&mut self) {
         if self.status.as_ref().is_some_and(|s| Instant::now() > s.until) {
             self.status = None;
@@ -1278,6 +1280,16 @@ impl App {
         if let Some(m) = &mut self.media {
             let shown = track.as_ref().filter(|_| self.now.state != PlayState::Idle);
             m.update(shown, playing, pos, force);
+        }
+        if self.cfg.discord && self.discord.is_none() {
+            self.discord = crate::discord::Discord::start();
+        }
+        if let Some(d) = &self.discord {
+            if self.cfg.discord {
+                d.update(track.as_ref().filter(|_| self.now.state != PlayState::Idle), playing, pos);
+            } else {
+                d.clear();
+            }
         }
 
         let want = track.as_ref().and_then(|t| t.art.as_deref()).map(art_url);

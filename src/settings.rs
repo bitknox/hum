@@ -30,6 +30,7 @@ pub enum Item {
     Theme,
     ScrollText,
     Motion,
+    Discord,
 }
 
 pub enum Line {
@@ -56,6 +57,9 @@ pub const LINES: &[Line] = &[
     Line::Item(Item::Theme),
     Line::Item(Item::ScrollText),
     Line::Item(Item::Motion),
+    Line::Gap,
+    Line::Header("DISCORD", None),
+    Line::Item(Item::Discord),
 ];
 
 pub fn items() -> Vec<Item> {
@@ -267,6 +271,16 @@ impl App {
                 let label = if self.cfg.motion { "On" } else { "Off" };
                 View { choice: true, ..view("Motion", label.to_string(), Tone::Plain) }
             }
+            Item::Discord => {
+                use crate::discord::{CLIENT_ID, Link};
+                let (label, tone) = match (self.cfg.discord, self.discord.as_ref().map(|d| d.link())) {
+                    _ if CLIENT_ID.is_empty() => ("Not available in this build", Tone::Dim),
+                    (false, _) => ("Off", Tone::Plain),
+                    (true, Some(Link::Connected)) => ("On", Tone::Ok),
+                    (true, _) => ("On · waiting for the Discord app", Tone::Plain),
+                };
+                View { choice: !CLIENT_ID.is_empty(), ..view("Show what's playing", label, tone) }
+            }
         };
         if source_of(item).is_some_and(|s| !self.source_on(s)) {
             v.tone = Tone::Dim;
@@ -361,7 +375,8 @@ impl App {
             | Item::Audio
             | Item::Theme
             | Item::ScrollText
-            | Item::Motion => self.cycle(item, 1),
+            | Item::Motion
+            | Item::Discord => self.cycle(item, 1),
             Item::YouTubeAccount => {
                 let (_, key, name) = self.browser();
                 self.say(Kind::Info, format!("Reading your sign-in from {name}. macOS may ask for keychain access."));
@@ -447,6 +462,10 @@ impl App {
             Item::Motion => {
                 self.cfg.motion = !self.cfg.motion;
                 self.persist(&["motion"], self.cfg.motion);
+            }
+            Item::Discord if !crate::discord::CLIENT_ID.is_empty() => {
+                self.cfg.discord = !self.cfg.discord;
+                self.persist(&["discord"], self.cfg.discord);
             }
             _ => {}
         }
