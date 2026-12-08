@@ -201,9 +201,9 @@ pub fn read_secret(prompt: &str) -> Result<String> {
 /// the console's key events instead, so there this gives nothing and hum
 /// falls back to its dark theme unless the config says otherwise.
 pub fn read_terminal_reply(wait: Duration, done: impl Fn(&[u8]) -> bool) -> Vec<u8> {
-    let mut buf = Vec::new();
     #[cfg(unix)]
     {
+        let mut buf = Vec::new();
         let deadline = std::time::Instant::now() + wait;
         loop {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -226,10 +226,13 @@ pub fn read_terminal_reply(wait: Duration, done: impl Fn(&[u8]) -> bool) -> Vec<
                 break;
             }
         }
+        buf
     }
     #[cfg(not(unix))]
-    let _ = (wait, done);
-    buf
+    {
+        let _ = (wait, done);
+        Vec::new()
+    }
 }
 
 // ----------------------------------------------------------------- mpv --
