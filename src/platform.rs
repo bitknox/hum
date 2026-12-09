@@ -373,10 +373,11 @@ pub fn listen(mut feed: impl FnMut(&[f32], u32) + Send + 'static) -> Result<List
                 break;
             }
             pending.extend_from_slice(&bytes[..n]);
-            let whole = pending.len() - pending.len() % 4;
+            let (whole, _) = pending.as_chunks::<4>();
+            let used = whole.len() * 4;
             samples.clear();
-            samples.extend(pending[..whole].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
-            pending.drain(..whole);
+            samples.extend(whole.iter().map(|b| f32::from_le_bytes(*b)));
+            pending.drain(..used);
             feed(&samples, RATE);
         }
     });
