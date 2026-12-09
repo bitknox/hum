@@ -14,9 +14,13 @@ hum __snapshot <dir>      # every screen as HTML with made-up data; check UI cha
 tools/readme-shots.sh     # the README's pictures, real songs and covers
 ```
 
-The website is in `website/` (see its README). Releases come from pushing a `v*` tag:
-`.github/workflows/release.yml` builds every target, publishes the release and pushes the
-Homebrew formula and Scoop manifest that `packaging/render.py` writes.
+The website is in `website/` (see its README). Nobody tags by hand. Every push to main
+publishes a beta, a GitHub pre-release (`.github/workflows/release.yml`), numbered by
+`packaging/next-version.sh`: the version in Cargo.toml, or the next patch once that one is out.
+Raise Cargo.toml's version to start a minor or major release. Once a week
+`.github/workflows/promote.yml` makes the newest beta that is a day old and passed CI the stable
+release, and pushes the Homebrew formula and Scoop manifest that `packaging/render.py` writes. Run
+Promote by hand with a tag to ship a fix sooner.
 
 ## Rules
 

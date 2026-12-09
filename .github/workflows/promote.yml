@@ -1,0 +1,160 @@
+name: Promote
+
+# Makes a beta the stable release. Every push to main publishes a beta, a GitHub pre-release
+# (release.yml). Once a week, on Tuesday morning, this workflow takes the newest beta that is
+# ready and promotes it: the Homebrew formula and the Scoop manifest move to it, then the same
+# release gets notes covering every beta since the last stable, loses its pre-release flag and
+# becomes the latest, which is what install.sh downloads. Nothing is built again.
+#
+# A beta is ready when it is at least a day old and CI passed on its commit on main. A dispatch
+# with a tag promotes that beta without the wait, which is how a fix goes out sooner. A week with
+# no beta that is ready ends with a notice saying why, and changes nothing.
+#
+# Clearing the flag comes last, so a run that fails before it can be run again with the same tag.
+on:
+  schedule:
+    - cron: "0 8 * * 2"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The beta to promote, such as v0.2.1. Empty promotes the newest beta that is ready.
+        required: false
+        type: string
+
+concurrency:
+  group: promote
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  SOAK_HOURS: 24
+
+jobs:
+  promote:
+    name: Promote a beta
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      checks: read
+    steps:
+      - name: Pick the beta
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          none() {
+            echo "::notice::Nothing promoted: $1"
+            echo "Nothing promoted: $1" >> "$GITHUB_STEP_SUMMARY"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
+          # The stable release, or nothing before the first one: GitHub answers 404 until a
+          # release is marked latest. Any other failure stops the run.
+          if ! stable="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2>latest.err)"; then
+            grep -q 'HTTP 404' latest.err || { cat latest.err >&2; exit 1; }
+            stable=""
+          fi
+
+          # The betas newer than the stable, newest first, with when each was published.
+          gh api "repos/$GH_REPO/releases?per_page=100" | jq -r --arg stable "$stable" '
+            def v: ltrimstr("v") | split(".") | map(tonumber);
+            [.[]
+              | select((.draft | not) and .prerelease)
+              | select(.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+              | select($stable == "" or (.tag_name | v) > ($stable | v))]
+            | sort_by(.tag_name | v) | reverse | .[]
+            | [.tag_name, .published_at] | @tsv' > betas.tsv
+          [[ -s betas.tsv ]] || none "no beta is newer than ${stable:-the first release}."
+
+          if [[ -n "$INPUT_TAG" ]]; then
+            cut -f1 betas.tsv | grep -qxF "$INPUT_TAG" || none "$INPUT_TAG is not a beta newer than ${stable:-the first release}."
+          fi
+
+          now="$(date +%s)"
+          reasons=()
+          while IFS=$'\t' read -r tag published; do
+            [[ -z "$INPUT_TAG" || "$tag" == "$INPUT_TAG" ]] || continue
+            age=$(( (now - $(date -d "$published" +%s)) / 3600 ))
+            if [[ -z "$INPUT_TAG" ]] && (( age < SOAK_HOURS )); then
+              reasons+=("$tag is ${age}h old")
+              continue
+            fi
+            sha="$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)"
+            ci="$(gh api "repos/$GH_REPO/commits/$sha/check-runs?check_name=CI%20passed" \
+              --jq '[.check_runs[] | .conclusion] | if index("success") then "success" else (first // "missing") end')"
+            if [[ "$ci" != success ]]; then
+              reasons+=("CI on $tag's commit is $ci")
+              continue
+            fi
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+            echo "previous=$stable" >> "$GITHUB_OUTPUT"
+            echo "::notice::Promoting $tag over ${stable:-nothing}."
+            exit 0
+          done < betas.tsv
+          IFS=';'
+          none "no beta is ready (${reasons[*]})."
+
+      - uses: actions/checkout@v4
+        if: steps.pick.outputs.tag != ''
+
+      # The formula and the manifest, from the .sha256 files on the release.
+      - name: Write the formula and the manifest
+        if: steps.pick.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.pick.outputs.tag }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.sha256' --dir dist
+          python3 packaging/render.py "${TAG#v}" dist out
+          cat out/hum.rb out/hum.json
+          gh release upload "$TAG" out/hum.rb out/hum.json --repo "$GITHUB_REPOSITORY" --clobber
+
+      # PACKAGES_TOKEN: a fine-grained token with contents read and write on the two repos.
+      # Without it, the files stay on the release for a hand copy.
+      - name: Push to the tap and the bucket
+        if: steps.pick.outputs.tag != ''
+        env:
+          TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+          TAG: ${{ steps.pick.outputs.tag }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::notice::No PACKAGES_TOKEN. hum.rb and hum.json are on the release; copy them by hand."
+            exit 0
+          fi
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          push() {
+            repo=$1 file=$2 dest=$3
+            git clone --depth 1 "https://x-access-token:$TOKEN@github.com/$repo.git" "/tmp/$repo"
+            mkdir -p "$(dirname "/tmp/$repo/$dest")"
+            cp "$file" "/tmp/$repo/$dest"
+            git -C "/tmp/$repo" add "$dest"
+            git -C "/tmp/$repo" commit -m "hum $TAG" || return 0
+            git -C "/tmp/$repo" push
+          }
+          push bitknox/homebrew-tap out/hum.rb Formula/hum.rb
+          if [ -f out/hum.json ]; then push bitknox/scoop-bucket out/hum.json bucket/hum.json; fi
+
+      # Notes since the last stable, then the flag, last.
+      - name: Make it the stable release
+        if: steps.pick.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.pick.outputs.tag }}
+          PREVIOUS: ${{ steps.pick.outputs.previous }}
+        run: |
+          set -euo pipefail
+          args=(-f tag_name="$TAG")
+          [[ -z "$PREVIOUS" ]] || args+=(-f previous_tag_name="$PREVIOUS")
+          notes="$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" "${args[@]}" --jq .body)"
+          id="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .id)"
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" \
+            -f body="$notes" -F prerelease=false -f make_latest=true >/dev/null
+          echo "::notice::$TAG is the stable release."
+          echo "$TAG is the stable release, promoted over ${PREVIOUS:-nothing}." >> "$GITHUB_STEP_SUMMARY"

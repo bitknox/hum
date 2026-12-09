@@ -1,11 +1,30 @@
 name: Release
 
-# Push a tag like v0.2.0 to build every target and publish a release with a
-# .sha256 beside each file. Then the Homebrew formula and the Scoop manifest are
-# written for it and pushed to bitknox/homebrew-tap and bitknox/scoop-bucket.
+# Every push to main that changes what hum is built from publishes a beta: a GitHub pre-release,
+# which install.sh, Homebrew and Scoop never see. promote.yml makes a beta the stable release
+# once a week. Nobody tags by hand.
+#
+# The version is packaging/next-version.sh's: Cargo.toml's, or the next patch once that version
+# has a release, so raising Cargo.toml's version is how a minor or major release starts. Each
+# build sets it in its own checkout with packaging/set-version.sh, and nothing is committed back.
+#
+# The release and its tag are made only once every build has succeeded, so a run that fails
+# leaves neither, and the next push tries the same version again. Releases run one at a time, in
+# the order they were pushed. A dispatch releases main's newest commit if it has no release yet.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    # Nothing that is built reads these, so a push that changes only them is not released.
+    paths-ignore:
+      - "website/**"
+      - "docs/**"
+      - "*.md"
+      - ".claude/**"
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -14,8 +33,43 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  version:
+    name: The version
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      # The tags without their history: next-version.sh reads their names, and a commit with a
+      # release already is found by its tag. git fetch fails on a refspec that matches nothing.
+      - name: The release tags
+        run: |
+          if [[ -n "$(git ls-remote --tags origin 'refs/tags/v*')" ]]; then
+            git fetch --force --depth=1 origin '+refs/tags/v*:refs/tags/v*'
+          fi
+      - name: The version script's own tests
+        run: packaging/next-version.sh --test
+      - name: The version
+        id: version
+        run: |
+          version="$(packaging/next-version.sh)"
+          released="$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | paste -sd ' ' - || true)"
+          if [[ -n "$released" ]]; then
+            echo "::notice::$GITHUB_SHA has a release already, $released, so this run publishes nothing."
+            publish=false
+          else
+            echo "::notice::Publishing v$version, a beta, from $GITHUB_SHA."
+            publish=true
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
   build:
     name: ${{ matrix.target }}
+    needs: version
+    if: needs.version.outputs.publish == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -26,18 +80,22 @@ jobs:
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - name: Set the version
+        shell: bash
+        run: packaging/set-version.sh "$VERSION"
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Package
         shell: bash
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          name="hum-$version-${{ matrix.target }}"
+          name="hum-$VERSION-${{ matrix.target }}"
           mkdir -p "dist/$name"
           cp README.md LICENSE "dist/$name/"
           if [[ "${{ runner.os }}" == Windows ]]; then
@@ -53,9 +111,10 @@ jobs:
           name: ${{ matrix.target }}
           path: dist/*
 
+  # The release and its tag, made together, as a pre-release.
   publish:
-    needs: build
-    if: ${{ !cancelled() }}
+    name: Publish the beta
+    needs: [version, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -67,48 +126,8 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.version.outputs.version }}
         run: |
           ls dist
-          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
-
-  packages:
-    needs: publish
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-      - name: Write the formula and the manifest
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 packaging/render.py "${GITHUB_REF_NAME#v}" dist out
-          cat out/hum.rb out/hum.json
-          gh release upload "$GITHUB_REF_NAME" out/hum.rb out/hum.json --repo "$GITHUB_REPOSITORY" --clobber
-      # PACKAGES_TOKEN: a fine-grained token with contents read and write on the two repos.
-      # Without it, the files stay on the release for a hand copy.
-      - name: Push to the tap and the bucket
-        env:
-          TOKEN: ${{ secrets.PACKAGES_TOKEN }}
-        run: |
-          if [ -z "$TOKEN" ]; then
-            echo "::notice::No PACKAGES_TOKEN. hum.rb and hum.json are on the release; copy them by hand."
-            exit 0
-          fi
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          push() {
-            repo=$1 file=$2 dest=$3
-            git clone --depth 1 "https://x-access-token:$TOKEN@github.com/$repo.git" "/tmp/$repo"
-            mkdir -p "$(dirname "/tmp/$repo/$dest")"
-            cp "$file" "/tmp/$repo/$dest"
-            git -C "/tmp/$repo" add "$dest"
-            git -C "/tmp/$repo" commit -m "hum $GITHUB_REF_NAME" || return 0
-            git -C "/tmp/$repo" push
-          }
-          push bitknox/homebrew-tap out/hum.rb Formula/hum.rb
-          if [ -f out/hum.json ]; then push bitknox/scoop-bucket out/hum.json bucket/hum.json; fi
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "$TAG" --prerelease --generate-notes
