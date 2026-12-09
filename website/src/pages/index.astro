@@ -313,9 +313,10 @@ hum</code></pre><CopyButton /></div>
       }
 
       // The stage rises when it comes into view, not on load, which on most screens happens
-      // below the fold where nobody sees it.
+      // below the fold where nobody sees it. Into view means its top is well up the screen, not a
+      // share of it: on a phone the stage is taller than the screen.
       const stage = document.querySelector<HTMLElement>(".stage")!;
-      const io = new IntersectionObserver((seen) => seen.some((e) => e.isIntersecting) && reveal(), { threshold: 0.3 });
+      const io = new IntersectionObserver((seen) => seen.some((e) => e.isIntersecting) && reveal(), { rootMargin: "0px 0px -10% 0px" });
       // Or already scrolled past it, as after a reload halfway down.
       const past = () => stage.getBoundingClientRect().bottom < 0 && reveal();
       function reveal() {
