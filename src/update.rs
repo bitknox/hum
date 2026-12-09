@@ -9,6 +9,10 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Set for the release workflow's builds. Others are built from source, where Cargo.toml's
+/// version is only the next release's base, so they go by their commit instead.
+const RELEASE: bool = option_env!("HUM_RELEASE").is_some();
+const COMMIT: Option<&str> = option_env!("HUM_COMMIT");
 const RELEASES: &str = "https://api.github.com/repos/bitknox/hum/releases/latest";
 const DAY: u64 = 24 * 60 * 60;
 
@@ -24,6 +28,43 @@ fn path() -> std::path::PathBuf {
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// This hum's version, or its commit when it was built from source.
+pub fn version() -> String {
+    match COMMIT {
+        Some(c) if !RELEASE => format!("{c}, built from source"),
+        _ => VERSION.to_string(),
+    }
+}
+
+/// The newer stable release, if there is one. A build from source asks GitHub whether that
+/// release holds commits its own commit doesn't.
+pub async fn newer() -> Option<String> {
+    let latest = latest().await?;
+    match COMMIT {
+        Some(c) if !RELEASE => behind(c, &latest).await.then_some(latest),
+        _ => newer_than_this(&latest),
+    }
+}
+
+async fn behind(commit: &str, latest: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Compare {
+        ahead_by: u64,
+    }
+    let url = format!("https://api.github.com/repos/bitknox/hum/compare/{commit}...v{latest}");
+    let Some(client) = client() else { return false };
+    let r = async { client.get(url).send().await.ok()?.error_for_status().ok()?.json::<Compare>().await.ok() };
+    r.await.is_some_and(|c| c.ahead_by > 0)
+}
+
+fn client() -> Option<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent(concat!("hum/", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(10))
+        .build()
+        .ok()
 }
 
 /// MAJOR.MINOR.PATCH as numbers that compare, or None for anything else.
@@ -65,11 +106,7 @@ async fn ask() -> Option<String> {
     struct Release {
         tag_name: String,
     }
-    let client = reqwest::Client::builder()
-        .user_agent(concat!("hum/", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs(10))
-        .build()
-        .ok()?;
+    let client = client()?;
     let r: Release = client.get(RELEASES).send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
     parse(&r.tag_name).map(|_| r.tag_name.trim_start_matches('v').to_string())
 }

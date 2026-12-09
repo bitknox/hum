@@ -352,9 +352,9 @@ impl App {
             Item::Version => match &self.newer {
                 Some(v) => View {
                     action: Some("how to update"),
-                    ..view("Version", format!("{} · {v} is out", crate::update::VERSION), Tone::Warn)
+                    ..view("Version", format!("{} · {v} is out", crate::update::version()), Tone::Warn)
                 },
-                None => view("Version", crate::update::VERSION, Tone::Plain),
+                None => view("Version", crate::update::version(), Tone::Plain),
             },
             Item::CheckUpdates => on_off("Look for new versions", self.cfg.check_updates),
             Item::EvenVolume => on_off("Even out loudness", self.cfg.youtube.even_volume),
