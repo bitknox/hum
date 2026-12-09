@@ -117,6 +117,10 @@ function typeOut(meter: HTMLElement) {
 function draw(s: Scrub) {
   for (const a of s.anims) a.currentTime = s.shown * 1000;
   if (!s.ring) return;
+  // The wave rides the tip of the played line, which is scaled from its left edge.
+  const played = s.ring.querySelector<HTMLElement>(".hum-wave__played");
+  const wave = s.ring.querySelector<SVGElement>("svg");
+  if (played && wave) wave.style.transform = `translateX(${-(1 - s.shown) * played.offsetWidth}px)`;
   if (s.shown > 0.985) s.ring.setAttribute("data-rung", "");
   else if (s.shown < 0.97) s.ring.removeAttribute("data-rung");
 }

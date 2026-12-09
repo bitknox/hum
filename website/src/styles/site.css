@@ -252,7 +252,10 @@ body { margin: 0; background: var(--ground); }
   .term__size.on { opacity: 1; transition: opacity 0.05s; }
 }
 
-.cli { display: grid; gap: var(--space-12); padding-top: var(--space-24); }
+.cli { position: relative; display: grid; gap: var(--space-12); padding-top: var(--space-24); }
+.cli__wire { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; fill: none; stroke-linecap: round; }
+.cli__wire-base { stroke: var(--line-strong); stroke-width: 1.5; stroke-dasharray: 2 6; }
+.cli__wire-pulse { stroke: var(--accent); stroke-width: 2.5; stroke-dasharray: 0 1; }
 .cli .split { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); }
 /* A desktop in the navy of the panels above: a status bar along its top, the terminal a window on it.
    Dark in both themes, as the windows are. */
@@ -272,8 +275,9 @@ body { margin: 0; background: var(--ground); }
 .desk__hum[data-state="paused"] .desk__song { color: #a3acc2; }
 .desk__win .hum-command { border: 0; border-radius: 0; background: none; }
 .cli > .split--flip { margin-top: var(--space-12); }
-/* The same desktop, now with what hum tells it: a notification in the corner, the media controls. */
-.desk--out { display: grid; align-content: space-between; gap: var(--space-8); min-height: 300px; padding: var(--space-6); font-family: var(--font-sans); }
+/* What hum tells the system, loose on the page: the media controls, a notification over their corner. */
+.desk--out { position: relative; display: grid; justify-items: start; padding: 52px 40px 0 0; background: none; border-radius: 0; overflow: visible; font-family: var(--font-sans); }
+.desk--out .note { position: absolute; top: 0; right: 0; z-index: 1; }
 .note, .media { border-radius: 14px; background: rgba(13, 18, 26, 0.88); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.1), var(--shadow-window); }
 .note { justify-self: end; display: flex; align-items: center; gap: var(--space-3); width: min(300px, 100%); box-sizing: border-box; padding: var(--space-3); }
 .note__icon { display: grid; place-items: center; flex: none; width: 38px; height: 38px; border-radius: 9px; background: #0d121a; box-shadow: inset 0 0 0 1px #262e3e; }
@@ -283,14 +287,15 @@ body { margin: 0; background: var(--ground); }
 .note__text b, .media__text b { font-weight: 600; color: #e8ebf3; }
 .media {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-2) var(--space-4);
-  width: min(380px, 100%); box-sizing: border-box; padding: var(--space-4);
+  width: 100%; max-width: 480px; box-sizing: border-box; padding: var(--space-6); gap: var(--space-3) var(--space-6);
 }
-.media__cover { width: 72px; height: 72px; border-radius: 8px; object-fit: cover; grid-row: span 2; }
-.media__keys { display: flex; gap: var(--space-3); }
-.media__keys svg { width: 16px; height: 16px; fill: #e8ebf3; }
+.media__text { font-size: 16px; line-height: 22px; }
+.media__cover { width: 128px; height: 128px; border-radius: 8px; object-fit: cover; grid-row: span 2; }
+.media__keys { display: flex; gap: var(--space-4); }
+.media__keys svg { width: 18px; height: 18px; fill: #e8ebf3; }
 .media[data-state="playing"] .media__play, .media[data-state="paused"] .media__pause { display: none; }
 .media__line { grid-column: 2 / -1; height: 3px; border-radius: 2px; background: #262e3e; overflow: hidden; }
-.media__line i { display: block; height: 100%; width: calc(var(--played, 0.02) * 100%); background: #82a2ec; transition: width 1s linear; }
+.media__line i { display: block; height: 100%; width: calc(var(--played, 0.02) * 100%); background: #82a2ec; }
 
 
 .footer { display: grid; gap: var(--space-8); padding-block: var(--space-24) var(--space-12); }
@@ -315,6 +320,10 @@ body { margin: 0; background: var(--ground); }
 /* The wave between sections: the page plays like a song, the ripple a little further along at
    each line, and above the footer it has played out, like the wordmark's tail. */
 .divider { height: 32px; }
+/* The track the line plays along, so the part still to play reads as line, not a gap. It clears
+   from under the wave while the wave is up. */
+.motion .divider { background: linear-gradient(var(--line), var(--line)) left center / 100% 2px no-repeat; }
+.motion .divider[data-rung] { background-size: var(--played) 2px; }
 .divider .hum-wave__played { height: 2px; }
 .divider svg { width: 72px; height: 24px; }
 .divider path { stroke-width: 2.5; stroke-dasharray: 140; }
@@ -403,7 +412,11 @@ body { margin: 0; background: var(--ground); }
   .cli { gap: var(--space-8); padding-top: var(--space-16); }
   .cli .split { grid-template-columns: minmax(0, 1fr); }
   .desk { padding: 0 var(--space-3) var(--space-3); }
-  .desk--out { min-height: 0; padding: var(--space-3); gap: var(--space-6); }
+  .desk--out { padding: 56px 0 0; }
+  .desk--out .note { width: min(260px, 85%); }
+  .media { padding: var(--space-4); gap: var(--space-2) var(--space-4); }
+  .media__cover { width: 80px; height: 80px; }
+  .media__text { font-size: 15px; }
   .cli > .split--flip { margin-top: 0; }
   .desk__bar { gap: var(--space-4); margin: 0 calc(-1 * var(--space-3)) var(--space-3); padding: 0 var(--space-3); font-size: 12px; }
 }
@@ -425,8 +438,14 @@ body { margin: 0; background: var(--ground); }
 .motion .divider .hum-wave__played { animation: fill 1s linear both paused; }
 /* The ripple draws out once its line reaches the end, and pulls back into the line before the line
    goes back, so it never hangs past a line that's shorter. */
-.motion .divider path { stroke-dashoffset: 140; transition: stroke-dashoffset 0.18s ease-in; }
-.motion .divider[data-rung] path { stroke-dashoffset: 0; transition: stroke-dashoffset 0.6s ease-out; }
+/* The wave lies flat in the line until it rings, then rises out of it, and settles flat again on the
+   way back: it never comes apart from the line. The stroke keeps its width while it flattens. */
+.motion .divider path {
+  stroke-dasharray: none; stroke-width: 2; vector-effect: non-scaling-stroke;
+  transform-box: view-box; transform-origin: 50% 50%; transform: scaleY(0.001);
+  transition: transform 0.25s ease-in;
+}
+.motion .divider[data-rung] path { transform: none; transition: transform 0.7s cubic-bezier(0.3, 1.45, 0.5, 1); }
 
 /* Each command types out a key at a time (the script sets --n), then its output shows at once and
    the next prompt comes. The cursor blinks while it waits and holds still while keys come in, as
