@@ -141,8 +141,8 @@ terminal's background, light or dark.
 | `y` | copy the link | `R` | reload |
 | `?` | every key | `q` | quit |
 
-`←` and `→` only ever move between places. Any other key can change in the config, and the old
-key stops doing its action:
+`←` and `→` move between places, and change a value in Settings. Any other key can change in
+the config, and the old key stops doing its action:
 
 ```toml
 [keys]

@@ -959,6 +959,31 @@ mod tests {
     }
 
     #[test]
+    fn arrows_change_a_settings_value() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        app.demo_open(PageKey::Settings, 0);
+        let items = crate::settings::items();
+        app.settings.sel = items.iter().position(|i| *i == crate::settings::Item::Theme).unwrap();
+        let theme = app.cfg.theme.clone();
+        press(&mut app, KeyCode::Right);
+        assert_ne!(app.cfg.theme, theme);
+        press(&mut app, KeyCode::Left);
+        assert_eq!(app.cfg.theme, theme, "← undoes →");
+        assert_eq!(app.stack, vec![PageKey::Settings], "and stays in Settings");
+
+        // An on/off value goes On with → and Off with ←, however often it's pressed.
+        app.settings.sel = items.iter().position(|i| *i == crate::settings::Item::ScrollText).unwrap();
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Right);
+        assert!(app.cfg.scroll_text);
+        press(&mut app, KeyCode::Left);
+        press(&mut app, KeyCode::Left);
+        assert!(!app.cfg.scroll_text);
+    }
+
+    #[test]
     fn arrows_walk_every_place_and_never_get_stuck() {
         let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let _g = _rt.enter();
@@ -976,9 +1001,12 @@ mod tests {
         press(&mut app, KeyCode::Left);
         assert_eq!(app.stack, vec![PageKey::Playlists(Source::Spotify)]);
 
-        // Settings doesn't hold on to the arrows, even on a choice row.
+        // Settings opens on Use YouTube Music, which leaves the arrows to the tabs, so ← walks back
+        // out rather than turning YouTube Music off.
         app.demo_open(PageKey::Settings, 0);
+        let youtube = app.cfg.youtube.enabled;
         press(&mut app, KeyCode::Left);
+        assert_eq!(app.cfg.youtube.enabled, youtube);
         assert_eq!(app.stack, vec![PageKey::Browse(Source::Spotify)], "← from the right lands on the last list");
 
         // From Home, where hum opens, → visits every place in order, and ← at either end stays put.

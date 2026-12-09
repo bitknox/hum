@@ -162,6 +162,10 @@ pub fn soloist_cache_dir() -> PathBuf {
 /// included) as it is. `path` is the table path, e.g. ["spotify", "device_name"].
 pub fn save(path: &[&str], value: impl Into<toml_edit::Value>) -> Result<()> {
     let file = config_path();
+    // Tests change settings too, and must never write over the real config.
+    if cfg!(test) && !file.starts_with(std::env::temp_dir()) {
+        return Ok(());
+    }
     let text = std::fs::read_to_string(&file).unwrap_or_else(|_| EXAMPLE_CONFIG.to_string());
     let mut doc: toml_edit::DocumentMut = text.parse().with_context(|| format!("reading {}", file.display()))?;
     let (last, tables) = path.split_last().context("empty config path")?;
