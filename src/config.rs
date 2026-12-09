@@ -32,6 +32,7 @@ pub struct Config {
     pub keys: std::collections::HashMap<String, String>,
     /// Click and scroll. Holding shift (option on macOS) still selects text.
     pub mouse: bool,
+    pub lrclib: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -77,6 +78,7 @@ impl Default for Config {
             colors: Default::default(),
             keys: Default::default(),
             mouse: true,
+            lrclib: true,
         }
     }
 }
@@ -198,6 +200,7 @@ bars = true                       # bars under the cover that move with the soun
 discord = true                    # show what's playing in your Discord status
 check_updates = true              # say in Settings when a newer hum is out
 mouse = true                      # click and scroll; shift-drag still selects text
+lrclib = true                     # ask lrclib.net when a song's service has no timed lyrics
 
 # [colors]                        # ANSI slot (0-255) or "#rrggbb" per role
 # accent = 4

@@ -1640,8 +1640,16 @@ impl App {
         };
         self.lyrics = Some((t.id.clone(), LyricsState::Loading));
         let (id, tx) = (t.id.clone(), self.tx.clone());
+        let lrclib = self.cfg.lrclib.then(|| (self.http.clone(), t.clone()));
         tokio::spawn(async move {
-            let r = client.lyrics(&id).await.map_err(|e| first_line(&e));
+            let mut r = client.lyrics(&id).await.map_err(|e| first_line(&e));
+            // Without timing from the service, LRCLIB may have it.
+            let timed = matches!(&r, Ok(Some(l)) if l.synced);
+            if let Some((http, t)) = lrclib.filter(|_| !timed)
+                && let Ok(Some(found)) = crate::lrclib::timed(&http, &t).await
+            {
+                r = Ok(Some(found));
+            }
             let _ = tx.send(AppMsg::Lyrics(id, r));
         });
     }

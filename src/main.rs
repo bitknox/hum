@@ -6,6 +6,7 @@ mod config;
 mod control;
 mod discord;
 mod keys;
+mod lrclib;
 mod media;
 mod model;
 mod platform;
@@ -267,6 +268,22 @@ fn main() {
                 _ => youtube::YouTube::new(&cfg.cookies_path())?.is_liked(id).await?,
             };
             println!("liked: {liked}");
+            Ok(())
+        }),
+        ["__lrclib", title, artist, album, secs] => block(async {
+            let t = model::Track {
+                title: title.to_string(),
+                artist: artist.to_string(),
+                album: album.to_string(),
+                duration_ms: secs.parse::<u64>().ok().map(|s| s * 1000),
+                ..Default::default()
+            };
+            match lrclib::timed(&reqwest::Client::new(), &t).await? {
+                Some(l) => {
+                    println!("{} timed lines, last at {:?} ms", l.lines.len(), l.lines.last().and_then(|l| l.at_ms))
+                }
+                None => println!("none"),
+            }
             Ok(())
         }),
         ["__lyrics", source, id] => block(async {

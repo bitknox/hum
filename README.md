@@ -87,8 +87,9 @@ Also in hum:
 - Bars under the cover move with the music, like cava. They listen to your computer's sound
   output, so on macOS the first song asks to let your terminal record system audio. Linux needs
   `parec` (pulseaudio-utils, or PipeWire's Pulse support).
-- Now playing (`v`) shows the lyrics beside the cover, timed to the song when Spotify has them
-  synced. They glide to each new line. `l` there switches lyrics on and off, `b` anywhere does
+- Now playing (`v`) shows the lyrics beside the cover, timed to the song. When the song's service
+  has no timing, hum asks [LRCLIB](https://lrclib.net), an open lyrics database, by title and
+  artist. They glide to each new line. `l` there switches lyrics on and off, `b` anywhere does
   the same for the bars, and hum remembers.
 - `m` on a song goes to its artist or its album, in now playing too. An artist's page lists
   their best-known songs, then their albums and singles, and on YouTube Music the artists fans

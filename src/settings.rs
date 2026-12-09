@@ -37,6 +37,7 @@ pub enum Item {
     CheckUpdates,
     EvenVolume,
     Mouse,
+    TimedLyrics,
 }
 
 pub enum Line {
@@ -65,6 +66,7 @@ pub const LINES: &[Line] = &[
     Line::Item(Item::ScrollText),
     Line::Item(Item::Lyrics),
     Line::Item(Item::LyricsMotion),
+    Line::Item(Item::TimedLyrics),
     Line::Item(Item::Bars),
     Line::Gap,
     Line::Header("DISCORD", None),
@@ -290,6 +292,10 @@ impl App {
                 let label = if self.cfg.lyrics_motion { "On" } else { "Off" };
                 View { choice: true, ..view("Lyrics glide", label.to_string(), Tone::Plain) }
             }
+            Item::TimedLyrics => {
+                let label = if self.cfg.lrclib { "On" } else { "Off" };
+                View { choice: true, ..view("Timed lyrics from LRCLIB", label.to_string(), Tone::Plain) }
+            }
             Item::Mouse => {
                 let label = if self.cfg.mouse { "On" } else { "Off" };
                 View { choice: true, ..view("Mouse", label.to_string(), Tone::Plain) }
@@ -427,6 +433,7 @@ impl App {
             | Item::CheckUpdates
             | Item::EvenVolume
             | Item::Mouse
+            | Item::TimedLyrics
             | Item::Discord => self.cycle(item, 1),
             // Says what to run; hum doesn't replace itself.
             Item::Version => {
@@ -527,6 +534,10 @@ impl App {
                 self.persist(&["lyrics_motion"], self.cfg.lyrics_motion);
             }
             Item::Bars => self.toggle_bars(),
+            Item::TimedLyrics => {
+                self.cfg.lrclib = !self.cfg.lrclib;
+                self.persist(&["lrclib"], self.cfg.lrclib);
+            }
             Item::Mouse => {
                 self.cfg.mouse = !self.cfg.mouse;
                 self.persist(&["mouse"], self.cfg.mouse);
