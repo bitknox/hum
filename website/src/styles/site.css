@@ -126,8 +126,7 @@ body { margin: 0; background: var(--ground); }
 .stage__front { position: absolute; right: 0; bottom: 0; width: 46%; animation: rise 0.8s var(--ease-settle) 0.15s both; }
 /* Held until the stage is in view (see the script); without scripts they play at once. */
 .js .stage:not([data-in]) > * { animation-play-state: paused; }
-.stage__keys { margin-top: var(--space-6); }
-.stage__credit { margin-top: var(--space-2); }
+.stage__credit { margin-top: var(--space-6); }
 /* The live window in the front picture's place, larger so it reads. The script scales hum's
    880px layout to fit, like a screenshot. */
 .stage__front.live { width: 56%; margin: 0; }
@@ -254,7 +253,7 @@ body { margin: 0; background: var(--ground); }
 .keys-hint:hover { color: var(--ink); }
 .keys-hint:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 2px; }
 /* Keys need a keyboard. */
-@media not ((hover: hover) and (pointer: fine)) { .keys-hint, .stage__keys { display: none; } }
+@media not ((hover: hover) and (pointer: fine)) { .keys-hint { display: none; } }
 
 /* The key sheet: one of hum's panes, as hum's own help draws it. It appears at once, as in hum. */
 .keys { padding: 0; border: 0; background: none; color: var(--ink); max-width: calc(100vw - 2 * var(--space-4)); overflow: visible; }

@@ -126,8 +126,7 @@ const mark =
               </div>
             </figure>
           </div>
-          <p class="small stage__keys"><kbd class="hum-key">n</kbd> plays the next song. <kbd class="hum-key">l</kbd> and <kbd class="hum-key">b</kbd> turn the lyrics and bars off.</p>
-          <p class="small stage__credit">Real songs and covers. The album art belongs to the artists and their labels.</p>
+          <p class="small stage__credit">Album art © the artists and their labels.</p>
 
           <div class="split split--bleed">
             <div class="split__text">
@@ -541,7 +540,7 @@ hum</code></pre><CopyButton /></div>
 
       // hum at any width: drag the window's edge, or use the arrow keys on it. Every width is a
       // real frame of hum (public/widths.json), so the fold at 100 columns is hum's own. Wide
-      // screens only; the file loads as the pane comes near.
+      // screens only; the file loads as the pane comes near. It never moves by itself.
       const term = document.querySelector<HTMLElement>(".term");
       if (term && matchMedia("(min-width: 721px)").matches) {
         const pane = term.closest<HTMLElement>(".pane")!;
@@ -552,7 +551,7 @@ hum</code></pre><CopyButton /></div>
         const edge = term.querySelector<HTMLElement>(".term__edge")!;
         type Frame = { w: number; rows: [string, number, number][][]; art: [number, number, number, number] | null };
         let pal: string[] = [], frames = new Map<number, Frame>();
-        let cols = 0, most = 150, ch = 7.2, sweep = 0, sizeTimer = 0;
+        let cols = 0, most = 150, ch = 7.2, sizeTimer = 0;
         const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
         const flags = (f: number) => [f & 1 ? "b" : "", f & 2 ? "d" : "", f & 4 ? "u" : ""].join(" ").trim();
         const draw = (want: number, quiet = false) => {
@@ -596,7 +595,6 @@ hum</code></pre><CopyButton /></div>
           cols = 0;
           draw(was ? Math.min(was, most) : most, true);
         };
-        const stop = () => clearInterval(sweep);
         const start = () => {
           pane.classList.add("has-term");
           term.hidden = false;
@@ -604,20 +602,6 @@ hum</code></pre><CopyButton /></div>
           document.fonts.ready.then(() => {
             measure();
             new ResizeObserver(measure).observe(pane);
-            // Once, when it's well in view: it narrows past 100 columns and back, a column at a
-            // time, as a terminal resizes. Then the edge is the visitor's.
-            if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-            const seen = new IntersectionObserver(([e]) => {
-              if (!e.isIntersecting) return;
-              seen.disconnect();
-              const top = cols, path: number[] = [];
-              for (let c = top; c >= 88; c--) path.push(c);
-              for (let k = 0; k < 40; k++) path.push(88);
-              for (let c = 88; c <= top; c++) path.push(c);
-              let k = 0;
-              sweep = window.setInterval(() => (k < path.length ? draw(path[k++]) : stop()), 22);
-            }, { threshold: 0.6 });
-            seen.observe(term);
           });
         };
         new IntersectionObserver(([e], io) => {
@@ -634,7 +618,6 @@ hum</code></pre><CopyButton /></div>
         }, { rootMargin: "600px 0px" }).observe(pane);
         let left = 0;
         edge.addEventListener("pointerdown", (e) => {
-          stop();
           edge.setPointerCapture(e.pointerId);
           edge.classList.add("held");
           left = term.getBoundingClientRect().left;
@@ -652,7 +635,6 @@ hum</code></pre><CopyButton /></div>
             : e.key === "Home" ? 72 : e.key === "End" ? most : null;
           if (to === null) return;
           e.preventDefault();
-          stop();
           draw(to);
         });
       }
