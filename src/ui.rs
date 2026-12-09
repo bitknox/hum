@@ -894,6 +894,21 @@ fn count_of(app: &App, key: &PageKey) -> Option<(String, Style)> {
 fn heading(buf: &mut Buffer, app: &App, x: u16, y: u16, right: u16) -> Option<Position> {
     let t = &app.theme;
     let key = app.current_key().clone();
+    if let Some(f) = app.find.as_ref().filter(|f| f.key == key) {
+        let nx = put(buf, x, y, "Find ", right, t.bold(t.accent));
+        let q = trunc(&f.query, right.saturating_sub(nx + 40));
+        let end = put(buf, nx, y, &q, right, t.of(t.fg));
+        let m = app.find_matches();
+        let sel = app.page().map_or(0, |p| p.sel);
+        let count = match m.iter().position(|&i| i == sel) {
+            _ if f.query.trim().is_empty() => String::new(),
+            None if m.is_empty() => "no match".into(),
+            Some(i) => format!("{} of {}", crate::app::thousands(i + 1), crate::app::thousands(m.len())),
+            None => format!("{} matches", crate::app::thousands(m.len())),
+        };
+        put(buf, end + 2, y, &count, right, t.dim());
+        return Some(Position::new(end, y));
+    }
     match app.tab() {
         Tab::Source(src) if app.stack.len() == 1 => {
             let mut cx = x;
@@ -1257,6 +1272,7 @@ fn help(buf: &mut Buffer, r: Rect, t: &Theme) {
         ("enter", Some("play / open")),
         ("esc", Some("back")),
         ("/", Some("search")),
+        ("ctrl f", Some("find in this list")),
         ("a", Some("add to queue")),
         ("d", Some("remove from queue")),
         ("m", Some("artist, radio, playlist")),
@@ -1292,6 +1308,8 @@ fn status_line(buf: &mut Buffer, app: &App, r: Rect) {
     let song = matches!(page.and_then(|p| p.selected()), Some(Row::Track(_)));
     let keys: &[(&str, &str)] = if app.help {
         &[("?", "close"), ("q", "quit")]
+    } else if app.find.is_some() {
+        &[("↑ ↓", "next match"), ("enter", "keep"), ("esc", "back")]
     } else if let Some(m) = &app.menu {
         match &m.picker {
             None => &[("enter", "go"), ("esc", "close")],

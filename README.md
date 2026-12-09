@@ -185,7 +185,7 @@ never updates itself. `check_updates = false` in the config stops the asking.
 | `b` | bars on and off | `d` | remove from queue |
 | `l` | lyrics on and off (in now playing) | `m` | a song's artist, album, radio, playlists |
 | `q` | quit | `R` | reload |
-| `?` | all keys | | |
+| `?` | all keys | `ctrl f` | find in the list |
 
 `←` and `→` only ever move between places: the tabs, and the lists inside the YouTube Music
 and Spotify tabs. Nothing else takes them over.

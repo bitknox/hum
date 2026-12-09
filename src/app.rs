@@ -383,6 +383,24 @@ pub struct SongMenu {
     pub picker: Option<ListPicker>,
 }
 
+/// Finding in the list on screen: what's typed, and where the selection was before.
+pub struct Find {
+    pub query: String,
+    pub key: PageKey,
+    pub was: usize,
+}
+
+/// The words a row can be found by, lowercase.
+fn findable(row: &Row) -> Option<String> {
+    let s = match row {
+        Row::Track(t) => format!("{} {} {}", t.title, t.artist, t.album),
+        Row::Collection(c) | Row::PlayContext(c) => format!("{} {}", c.title, c.subtitle),
+        Row::Artist(a) => a.name.clone(),
+        Row::Header(_) | Row::Note(_) => return None,
+    };
+    Some(s.to_lowercase())
+}
+
 /// The playlists a song can go into. Row 0 makes a new one; row i + 1 is `lists[i]`.
 pub struct ListPicker {
     /// Each with whether it holds the song already. None while they load.
@@ -470,6 +488,7 @@ pub struct App {
     pub help: bool,
     /// The song menu, while it is open.
     pub menu: Option<SongMenu>,
+    pub find: Option<Find>,
     /// The song from last time, shown paused at this point while no player has it yet. Play
     /// loads it and seeks there.
     restored: Option<u64>,
@@ -583,6 +602,7 @@ impl App {
             search: SearchState { query: String::new(), editing: false, seq: 0, results: HashMap::new(), pending: 0 },
             help: false,
             menu: None,
+            find: None,
             restored: None,
             seek_on_start: None,
             saved: (Instant::now(), 0),
@@ -2168,6 +2188,10 @@ impl App {
             self.menu_key(k);
             return;
         }
+        if self.find.is_some() {
+            self.find_key(k, ctrl);
+            return;
+        }
         if self.help {
             match k.code {
                 KeyCode::Char('q') => self.quit = true,
@@ -2252,6 +2276,7 @@ impl App {
                 self.search.query.clear();
             }
             KeyCode::Char('R') => self.reload(),
+            KeyCode::Char('f') if ctrl && !self.full => self.open_find(),
             KeyCode::Char('f') => self.toggle_like(),
             KeyCode::Char('b') => {
                 self.toggle_bars();
@@ -2311,6 +2336,88 @@ impl App {
             KeyCode::Char('a') => self.add_selected(),
             KeyCode::Char('d') | KeyCode::Delete if is_queue => self.remove_selected(),
             _ => {}
+        }
+    }
+
+    fn open_find(&mut self) {
+        let key = self.current_key().clone();
+        if matches!(key, PageKey::Settings) {
+            return;
+        }
+        let Some(p) = self.pages.get(&key).filter(|p| !p.rows.is_empty()) else { return };
+        self.find = Some(Find { query: String::new(), key, was: p.sel });
+    }
+
+    fn find_key(&mut self, k: KeyEvent, ctrl: bool) {
+        let Some(f) = self.find.as_mut() else { return };
+        match k.code {
+            KeyCode::Esc => {
+                let (key, was) = (f.key.clone(), f.was);
+                self.find = None;
+                if let Some(p) = self.pages.get_mut(&key) {
+                    p.sel = was.min(p.rows.len().saturating_sub(1));
+                }
+            }
+            KeyCode::Enter => self.find = None,
+            KeyCode::Char('f') | KeyCode::Char('n') if ctrl => self.find_step(1),
+            KeyCode::Char('p') if ctrl => self.find_step(-1),
+            KeyCode::Down => self.find_step(1),
+            KeyCode::Up => self.find_step(-1),
+            KeyCode::Char('u') | KeyCode::Char('w') if ctrl => {
+                f.query.clear();
+                self.find_from_start();
+            }
+            KeyCode::Backspace => {
+                f.query.pop();
+                self.find_from_start();
+            }
+            KeyCode::Char(c) if !ctrl => {
+                f.query.push(c);
+                self.find_from_start();
+            }
+            _ => {}
+        }
+    }
+
+    /// The rows matching what's typed, in order. Every word has to match.
+    pub fn find_matches(&self) -> Vec<usize> {
+        let Some(f) = &self.find else { return Vec::new() };
+        let words: Vec<String> = f.query.to_lowercase().split_whitespace().map(str::to_string).collect();
+        if words.is_empty() {
+            return Vec::new();
+        }
+        let Some(p) = self.pages.get(&f.key) else { return Vec::new() };
+        p.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| findable(r).is_some_and(|s| words.iter().all(|w| s.contains(w.as_str()))))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// The first match at or after where the find started, going round to the top.
+    fn find_from_start(&mut self) {
+        let Some(f) = &self.find else { return };
+        let (key, was) = (f.key.clone(), f.was);
+        let m = self.find_matches();
+        let to = m.iter().find(|&&i| i >= was).or(m.first()).copied().unwrap_or(was);
+        if let Some(p) = self.pages.get_mut(&key) {
+            p.sel = to;
+        }
+    }
+
+    fn find_step(&mut self, dir: i32) {
+        let Some(f) = &self.find else { return };
+        let key = f.key.clone();
+        let m = self.find_matches();
+        let Some(p) = self.pages.get_mut(&key) else { return };
+        let to = if dir > 0 {
+            m.iter().find(|&&i| i > p.sel).or(m.first())
+        } else {
+            m.iter().rev().find(|&&i| i < p.sel).or(m.last())
+        };
+        if let Some(&i) = to {
+            p.sel = i;
         }
     }
 

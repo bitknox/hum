@@ -695,6 +695,64 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_f_finds_in_the_list_and_esc_goes_back() {
+        use ratatui::crossterm::event::KeyModifiers;
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        for _ in 0..10 {
+            if *app.current_key() == PageKey::Liked(Source::YouTube) {
+                break;
+            }
+            press(&mut app, KeyCode::Tab);
+        }
+        assert_eq!(*app.current_key(), PageKey::Liked(Source::YouTube));
+        let title = |app: &App| match app.page().and_then(|p| p.selected()) {
+            Some(Row::Track(t)) => t.title.clone(),
+            _ => String::new(),
+        };
+        let ctrl = |app: &mut App, c: char| app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+        let typed = |app: &mut App, s: &str| s.chars().for_each(|c| press(app, KeyCode::Char(c)));
+        let screen = |app: &mut App| {
+            let b = render(app, 140, 30).unwrap();
+            (0..b.area.height)
+                .map(|y| (0..b.area.width).map(|x| b[(x, y)].symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        press(&mut app, KeyCode::Down);
+        let was = title(&app);
+
+        ctrl(&mut app, 'f');
+        typed(&mut app, "radiohead");
+        assert_eq!(title(&app), "Pyramid Song", "the first match after where you were");
+        assert!(screen(&mut app).contains("Find radiohead"));
+        press(&mut app, KeyCode::Down);
+        assert_eq!(title(&app), "Nude", "the next one");
+        typed(&mut app, " nude");
+        assert_eq!(title(&app), "Nude", "every word has to match");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.find.is_none());
+        assert_eq!(title(&app), "Nude", "enter keeps the place");
+        assert!(app.menu.is_none() && app.now.state == PlayState::Idle, "and plays nothing yet");
+
+        ctrl(&mut app, 'f');
+        typed(&mut app, "no such song");
+        assert!(screen(&mut app).contains("no match"));
+        assert_eq!(title(&app), "Nude");
+        press(&mut app, KeyCode::Esc);
+        assert!(app.find.is_none());
+        assert_eq!(title(&app), "Nude");
+
+        ctrl(&mut app, 'f');
+        typed(&mut app, "glory");
+        assert_eq!(title(&app), "Glory Box");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(title(&app), "Nude", "esc goes back to where the find started");
+        let _ = was;
+    }
+
+    #[test]
     fn the_chosen_tab_is_underlined() {
         let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let _g = _rt.enter();
