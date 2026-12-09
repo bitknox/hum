@@ -54,6 +54,9 @@ pub struct YouTubeConfig {
     pub browser: Option<String>,
     /// Turn loud songs down to the level Spotify plays at, so a mixed queue stays at one volume.
     pub even_volume: bool,
+    /// Which of the account's channels to use, by handle ("@name"). Unset, the one the browser
+    /// last picked.
+    pub channel: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -98,6 +101,7 @@ impl Default for YouTubeConfig {
             ytdl_options: None,
             browser: None,
             even_volume: true,
+            channel: None,
         }
     }
 }
@@ -234,6 +238,7 @@ lrclib = true                     # ask lrclib.net when a song's service has no 
 enabled = true
 # format = "141/bestaudio"        # 141 = 256k AAC, Premium only
 # even_volume = true              # turn loud songs down to Spotify's level
+# channel = "@name"               # which of the account's channels; unset, the browser's pick
 # ytdl_options = ""               # extra yt-dlp options, comma separated key=value
 
 [spotify]
