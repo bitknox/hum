@@ -453,12 +453,13 @@ pub async fn library_test(cfg: &Config, source: Source) -> Result<()> {
             Row::Collection(c) => c.title.clone(),
             _ => continue,
         };
+        // The services take a few seconds to show a change.
         let was = client.in_library(&row).await?;
         client.set_in_library(&row, !was).await?;
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        tokio::time::sleep(Duration::from_secs(6)).await;
         let flipped = client.in_library(&row).await?;
         client.set_in_library(&row, was).await?;
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        tokio::time::sleep(Duration::from_secs(6)).await;
         let back = client.in_library(&row).await?;
         println!("{name}: was {was}, flipped {flipped}, back {back}");
     }

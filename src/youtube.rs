@@ -254,21 +254,20 @@ impl YouTube {
     /// Whether the account subscribes to this artist.
     pub async fn follows(&self, channel: &str) -> Result<bool> {
         err_if_signed_out(self)?;
-        let v = self.post("browse", json!({ "browseId": channel }), &[]).await?;
-        let mut found = Vec::new();
-        walk(&v, "subscribeButtonRenderer", &mut found);
-        Ok(found.iter().any(|b| b["subscribed"].as_bool() == Some(true)))
+        let page = self.post("browse", json!({ "browseId": channel }), &[]).await?;
+        Ok(follow_button(&page).is_some_and(|b| b["subscribed"].as_bool() == Some(true)))
     }
 
     /// Subscribes to the artist, or stops, sending what the page's own button sends.
     pub async fn set_following(&self, channel: &str, on: bool) -> Result<()> {
         err_if_signed_out(self)?;
         let page = self.post("browse", json!({ "browseId": channel }), &[]).await?;
+        let button = follow_button(&page).context("YouTube Music shows no follow button for this artist")?;
         let mut found = Vec::new();
-        walk(&page, if on { "subscribeEndpoint" } else { "unsubscribeEndpoint" }, &mut found);
-        let body = found.first().map(|v| (*v).clone()).unwrap_or_else(|| json!({ "channelIds": [channel] }));
+        walk(button, if on { "subscribeEndpoint" } else { "unsubscribeEndpoint" }, &mut found);
+        let body = found.first().context("YouTube Music's follow button had nothing to send")?;
         let endpoint = if on { "subscription/subscribe" } else { "subscription/unsubscribe" };
-        self.post(endpoint, body, &[]).await?;
+        self.post(endpoint, (*body).clone(), &[]).await?;
         Ok(())
     }
 
@@ -572,6 +571,15 @@ fn find_continuation(v: &Value) -> Option<Continuation> {
                 if k == "musicResponsiveListItemRenderer" || k == "musicTwoRowItemRenderer" {
                     continue;
                 }
+                // The section list's own link leads to the next section, such as the songs
+                // YouTube Music suggests under your playlist, not to more of this list.
+                if k == "sectionListRenderer" {
+                    let inner = child.as_object().into_iter().flatten().filter(|(k, _)| *k != "continuations");
+                    if let Some(c) = inner.into_iter().find_map(|(_, v)| find_continuation(v)) {
+                        return Some(c);
+                    }
+                    continue;
+                }
                 if k == "continuationCommand"
                     && let Some(t) = child.get("token").and_then(Value::as_str)
                 {
@@ -591,6 +599,14 @@ fn find_continuation(v: &Value) -> Option<Continuation> {
         Value::Array(a) => a.iter().find_map(find_continuation),
         _ => None,
     }
+}
+
+/// The follow button in an artist page's header. The page shows other artists' buttons too, and
+/// the header's can follow a channel other than the page's id.
+fn follow_button(page: &Value) -> Option<&Value> {
+    let mut found = Vec::new();
+    walk(page.get("header")?, "subscribeButtonRenderer", &mut found);
+    found.first().copied()
 }
 
 fn walk<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
@@ -952,8 +968,15 @@ fn parse_tile(t: &Value) -> Option<Collection> {
         artist: artists_from_runs(&sub_runs),
         art: thumbnail(t.get("thumbnailRenderer").unwrap_or(&Value::Null)),
         spotify_uri: None,
-        mine: false,
+        mine: editable(t),
     })
+}
+
+/// The account's own playlists offer "Edit playlist" in their menu; others' don't.
+fn editable(item: &Value) -> bool {
+    let mut found = Vec::new();
+    walk(item.get("menu").unwrap_or(&Value::Null), "playlistEditorEndpoint", &mut found);
+    !found.is_empty()
 }
 
 fn parse_collection_row(r: &Value) -> Option<Collection> {
@@ -977,7 +1000,7 @@ fn parse_collection_row(r: &Value) -> Option<Collection> {
         artist: artists_from_runs(&sub_runs),
         art: thumbnail(r.get("thumbnail").unwrap_or(&Value::Null)),
         spotify_uri: None,
-        mine: false,
+        mine: editable(r),
     })
 }
 
@@ -1029,5 +1052,38 @@ mod tests {
         assert!(!l.synced);
         assert_eq!(l.by.as_deref(), Some("LyricFind"));
         assert!(parse_lyrics(&json!({})).is_none());
+    }
+
+    #[test]
+    fn a_playlist_ends_where_its_songs_do_not_at_the_suggestions() {
+        let more = |t: &str| json!([{ "nextContinuationData": { "continuation": t } }]);
+        // One page of songs, then the section list's link to the suggestions under it.
+        let page = json!({ "contents": { "sectionListRenderer": {
+            "contents": [{ "musicPlaylistShelfRenderer": { "contents": [] } }],
+            "continuations": more("suggestions"),
+        } } });
+        assert!(find_continuation(&page).is_none());
+        // A longer list links to more of its songs from inside the shelf.
+        let page = json!({ "contents": { "sectionListRenderer": {
+            "contents": [{ "musicPlaylistShelfRenderer": { "continuations": more("songs") } }],
+            "continuations": more("suggestions"),
+        } } });
+        assert_eq!(find_continuation(&page).map(|c| c.token().to_string()), Some("songs".into()));
+    }
+
+    #[test]
+    fn own_playlists_are_the_ones_you_can_edit_and_artists_follow_from_the_header() {
+        let own = json!({ "menu": { "menuRenderer": { "items": [
+            { "menuNavigationItemRenderer": { "navigationEndpoint": { "playlistEditorEndpoint": {} } } },
+        ] } } });
+        assert!(editable(&own));
+        assert!(!editable(&json!({ "menu": { "menuRenderer": { "items": [] } } })));
+
+        let button = |id: &str| json!({ "subscribeButtonRenderer": { "channelId": id } });
+        let page = json!({
+            "contents": [button("someone else")],
+            "header": { "musicImmersiveHeaderRenderer": { "subscriptionButton": button("the artist") } },
+        });
+        assert_eq!(follow_button(&page).unwrap()["channelId"], "the artist");
     }
 }

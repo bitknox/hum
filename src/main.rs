@@ -216,6 +216,26 @@ fn main() {
             println!("still listed after removing: {}", after.iter().any(|c| c.id == list.id));
             Ok(())
         }),
+        ["__yt_count", id] => block(async {
+            // Reads only: how many songs hum reads from a playlist or album.
+            let cfg = config::Config::load()?;
+            let yt = youtube::YouTube::new(&cfg.cookies_path())?;
+            let kind =
+                if id.starts_with("MPRE") { model::CollectionKind::Album } else { model::CollectionKind::Playlist };
+            let c = model::Collection {
+                source: model::Source::YouTube,
+                kind,
+                id: id.to_string(),
+                title: String::new(),
+                subtitle: String::new(),
+                artist: None,
+                art: None,
+                spotify_uri: None,
+                mine: false,
+            };
+            println!("{} songs", yt.collection_tracks(&c).await?.len());
+            Ok(())
+        }),
         ["__library_test", source] => block(async {
             let src = if *source == "spotify" { model::Source::Spotify } else { model::Source::YouTube };
             app::library_test(&config::Config::load()?, src).await
