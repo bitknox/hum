@@ -201,8 +201,8 @@ cargo clippy --all-targets -- -D warnings
 change to the interface can be checked without a terminal. `tools/readme-shots.sh` makes the
 pictures in this README the same way, with real songs and their covers.
 
-[CONTRIBUTING.md](CONTRIBUTING.md) has the rules for changes, and
-[docs/writing.md](docs/writing.md) covers the words hum shows and the docs.
+Before changing hum, read [CONTRIBUTING.md](CONTRIBUTING.md). Words in the interface and the docs
+follow [docs/writing.md](docs/writing.md).
 
 ## Licence
 

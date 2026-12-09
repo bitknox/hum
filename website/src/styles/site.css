@@ -35,6 +35,9 @@
 
 /* Page */
 html { background: var(--ground); }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+/* The header's Install link lands with the systems' tabs a little below the top edge. */
+#install { scroll-margin-top: var(--space-12); }
 body { margin: 0; }
 .page { overflow-x: clip; background: var(--ground); color: var(--ink); font: 400 17px/27px var(--font-sans); -webkit-font-smoothing: antialiased; }
 .page ::selection { background: var(--select); color: var(--ink); }
