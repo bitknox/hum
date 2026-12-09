@@ -3554,9 +3554,12 @@ async fn fetch_art(http: &reqwest::Client, url: &str) -> Result<image::DynamicIm
     let img = tokio::task::spawn_blocking(move || -> Result<image::DynamicImage> {
         let img = image::load_from_memory(&bytes)?;
         let side = img.width().min(img.height());
-        let x = (img.width() - side) / 2;
-        let y = (img.height() - side) / 2;
-        let sq = img.crop_imm(x, y, side, side);
+        // Covers usually come square; cropping one would copy it whole for nothing.
+        let sq = if img.width() == img.height() {
+            img
+        } else {
+            img.crop_imm((img.width() - side) / 2, (img.height() - side) / 2, side, side)
+        };
         Ok(if side > 800 { sq.resize_exact(800, 800, image::imageops::FilterType::Lanczos3) } else { sq })
     })
     .await??;

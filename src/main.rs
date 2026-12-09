@@ -49,7 +49,13 @@ Control the running hum:
 Config: ~/.config/hum/config.toml";
 
 fn block<F: Future<Output = Result<()>>>(f: F) -> Result<()> {
-    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(f)
+    runtime()?.block_on(f)
+}
+
+/// hum mostly waits on the network and on its players, so two workers keep up. Tokio's default
+/// of one per core gave a 12-core Mac 12 idle threads, each with a stack and malloc caches.
+fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()
 }
 
 /// reqwest brings rustls with aws-lc-rs and librespot brings it with ring. With both compiled
@@ -460,7 +466,7 @@ fn tui(cfg: config::Config) -> Result<()> {
         }
     });
 
-    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let rt = runtime()?;
     let r = rt.block_on(app::run(cfg, theme, auto_light, picker, terminal, tx, rx));
     rt.shutdown_timeout(std::time::Duration::from_millis(200));
     r
