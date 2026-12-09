@@ -15,8 +15,10 @@ pub struct Config {
     pub theme: String,
     /// Scroll titles that don't fit, instead of cutting them short.
     pub scroll_text: bool,
-    /// Small movements, like the tab underline gliding. Off makes them jump.
-    pub motion: bool,
+    /// Show the song's lyrics next to the cover in now playing.
+    pub lyrics: bool,
+    /// Bars under the cover that move with the sound.
+    pub bars: bool,
     /// Show what's playing in your Discord status while the Discord app runs.
     pub discord: bool,
     /// Override a colour role with an ANSI slot (0-255) or "#rrggbb":
@@ -57,7 +59,8 @@ impl Default for Config {
             volume: 70,
             theme: "auto".into(),
             scroll_text: true,
-            motion: true,
+            lyrics: true,
+            bars: true,
             discord: true,
             colors: Default::default(),
         }
@@ -168,7 +171,8 @@ pub const EXAMPLE_CONFIG: &str = r##"# hum configuration
 volume = 70
 theme = "auto"                    # auto, dark or light
 scroll_text = true                # scroll titles that don't fit
-motion = true                     # small movements, like the tab underline gliding
+lyrics = true                     # lyrics next to the cover in now playing (v, then l)
+bars = true                       # bars under the cover that move with the sound (b in v)
 discord = true                    # show what's playing in your Discord status
 
 # [colors]                        # ANSI slot (0-255) or "#rrggbb" per role

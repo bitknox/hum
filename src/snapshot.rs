@@ -14,21 +14,21 @@ use ratatui::style::{Color, Modifier};
 use std::path::Path;
 
 const SONGS: &[(&str, &str, &str, &str, char)] = &[
-    ("Teardrop", "Massive Attack", "Mezzanine", "5:29", 'Y'),
+    ("Svefn-g-englar", "Sigur Rós", "Ágætis byrjun", "10:06", 'S'),
     ("Hyperballad", "Björk", "Post", "5:21", 'Y'),
     ("Roygbiv", "Boards of Canada", "Music Has the Right to Children", "2:31", 'S'),
     ("Archangel", "Burial", "Untrue", "3:58", 'Y'),
-    ("Svefn-g-englar", "Sigur Rós", "Ágætis byrjun", "10:04", 'S'),
+    ("re:member", "Ólafur Arnalds", "re:member", "6:04", 'S'),
     ("Intro", "The xx", "xx", "2:07", 'Y'),
     ("Midnight City", "M83", "Hurry Up, We're Dreaming", "4:03", 'S'),
     ("Windowlicker", "Aphex Twin", "Windowlicker", "6:07", 'Y'),
     ("Glósóli", "Sigur Rós", "Takk...", "6:15", 'S'),
     ("Strobe", "deadmau5", "For Lack of a Better Name", "10:37", 'Y'),
-    ("Everything In Its Right Place", "Radiohead", "Kid A", "4:11", 'Y'),
+    ("Glory Box", "Portishead", "Dummy", "5:08", 'Y'),
     ("Kerala", "Bonobo", "Migration", "4:08", 'S'),
     ("Holocene", "Bon Iver", "Bon Iver, Bon Iver", "5:36", 'S'),
     ("Two Weeks", "Grizzly Bear", "Veckatimest", "4:03", 'Y'),
-    ("Cherry-coloured Funk", "Cocteau Twins", "Heaven or Las Vegas", "3:12", 'Y'),
+    ("A Case of You", "Joni Mitchell", "Blue", "4:22", 'Y'),
     ("Pyramid Song", "Radiohead", "Amnesiac", "4:49", 'Y'),
     ("Unfinished Sympathy", "Massive Attack", "Blue Lines", "5:08", 'Y'),
     ("Avril 14th", "Aphex Twin", "Drukqs", "2:05", 'Y'),
@@ -95,6 +95,11 @@ fn base_app() -> Result<App> {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let mut app = App::new(cfg, theme, false, None, tx);
     app.art_color = Some(crate::app::cover_color(&demo_cover(), false));
+    // A plausible moment of a song: strong bass and low mids, falling off toward the treble.
+    app.bars.demo = Some(vec![
+        0.62, 0.88, 0.74, 0.95, 0.70, 0.58, 0.81, 0.64, 0.49, 0.66, 0.52, 0.41, 0.57, 0.38, 0.45, 0.31, 0.36, 0.24,
+        0.29, 0.18, 0.22, 0.12, 0.16, 0.08,
+    ]);
     for (key, n) in [
         (PageKey::Liked(Source::YouTube), 1204),
         (PageKey::Playlists(Source::YouTube), 38),
@@ -114,6 +119,20 @@ fn base_app() -> Result<App> {
         app.demo_page(key, rows);
     }
     app.demo_page(PageKey::ForYou(Source::Spotify), made_for_you());
+    // Home: a few lists played from lately, then the mixes.
+    let lists =
+        |rows: Vec<Row>| rows.into_iter().filter_map(|r| if let Row::Collection(c) = r { Some(c) } else { None });
+    let recent: Vec<Collection> =
+        lists(made_for_you()).filter(|c| ["dj", "dailymix2"].contains(&c.id.as_str())).collect();
+    let mut shelves = Vec::new();
+    for r in made_for_you() {
+        match r {
+            Row::Header(h) => shelves.push((h, Vec::new())),
+            Row::Collection(c) => shelves.last_mut().unwrap().1.push(c),
+            _ => {}
+        }
+    }
+    app.demo_home(recent, shelves);
     app.queue.replace(tracks(None)[..12].to_vec(), 0);
     Ok(app)
 }
@@ -300,6 +319,34 @@ pub fn run(dir: &Path) -> Result<()> {
     shot("library-100x26", &mut app, 100, 26)?;
     app.full = true;
     shot("full-120x30", &mut app, 120, 30)?;
+    // Made-up words, timed so the sung line lands mid-list.
+    let id = app.current_track().unwrap().id.clone();
+    let words = [
+        "Morning comes in slowly",
+        "over the harbour wall",
+        "",
+        "the kettle starts to whistle",
+        "somebody down the hall",
+        "",
+        "and every street is quiet",
+        "the way it is in snow",
+        "a long line of lights that",
+        "only seem to come and go",
+        "",
+        "hum it if you know it",
+        "hum it if you don't",
+        "the radio is playing",
+        "everything we wrote",
+    ];
+    let lines = words
+        .iter()
+        .enumerate()
+        .map(|(i, w)| crate::model::LyricLine { at_ms: Some(i as u64 * 9_000), text: w.to_string() })
+        .collect();
+    let l = crate::model::Lyrics { lines, synced: true, by: Some("Musixmatch".into()) };
+    app.lyrics = Some((id, crate::app::LyricsState::Found(l)));
+    shot("full-lyrics-160x42", &mut app, 160, 42)?;
+    shot("full-lyrics-120x30", &mut app, 120, 30)?;
     app.full = false;
 
     let mut app = base_app()?;
@@ -316,6 +363,9 @@ pub fn run(dir: &Path) -> Result<()> {
     shot("settings-120x30", &mut app, 120, 30)?;
     app.demo_open(PageKey::ForYou(Source::Spotify), 1);
     shot("foryou-120x30", &mut app, 120, 30)?;
+    app.demo_open(PageKey::Home, 0);
+    shot("home-120x30", &mut app, 120, 30)?;
+    shot("home-80x24", &mut app, 80, 24)?;
     let sp = tracks(Some(Source::Spotify));
     app.now.context = Some("Discover Weekly".into());
     app.now.context_track = sp.first().cloned();
@@ -480,7 +530,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tab_underline_glides_and_lands() {
+    fn the_chosen_tab_is_underlined() {
         let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let _g = _rt.enter();
         let mut app = base_app().unwrap();
@@ -488,20 +538,9 @@ mod tests {
         let queue = underline(&mut app);
         assert_eq!(queue.len(), "Queue".len());
         press(&mut app, KeyCode::Right);
-        let start = underline(&mut app);
-        assert_eq!(start, queue, "the line starts where it was");
-        assert!(app.moving());
-        std::thread::sleep(crate::motion::SLIDE / 3);
-        let mid = underline(&mut app);
-        assert!(mid[0] > queue[0], "the line is on its way: {mid:?}");
-        std::thread::sleep(crate::motion::SLIDE);
-        let end = underline(&mut app);
-        assert_eq!(end.len(), "Search".len(), "it lands under Search: {end:?}");
-        assert!(!app.moving());
-        // With motion off it jumps.
-        app.cfg.motion = false;
-        press(&mut app, KeyCode::Left);
-        assert_eq!(underline(&mut app), queue);
+        let search = underline(&mut app);
+        assert_eq!(search.len(), "Search".len(), "it moves under Search at once: {search:?}");
+        assert!(search[0] > queue[0]);
     }
 
     #[test]
@@ -529,8 +568,10 @@ mod tests {
         press(&mut app, KeyCode::Left);
         assert_eq!(app.stack, vec![PageKey::Albums(Source::Spotify)]);
 
-        // From the start, → visits every place in order.
-        app.demo_open(PageKey::Queue, 0);
+        // From Home, where hum opens, → visits every place in order, and ← at either end stays put.
+        app.demo_open(PageKey::Home, 0);
+        press(&mut app, KeyCode::Left);
+        assert_eq!(app.stack, vec![PageKey::Home]);
         let mut seen = vec![app.stack[0].clone()];
         for _ in 0..12 {
             press(&mut app, KeyCode::Right);
@@ -538,8 +579,45 @@ mod tests {
                 seen.push(app.stack[0].clone());
             }
         }
-        assert_eq!(seen.first(), Some(&PageKey::Queue));
+        assert_eq!(seen.first(), Some(&PageKey::Home));
         assert_eq!(seen.last(), Some(&PageKey::Settings));
-        assert_eq!(seen.len(), 10, "{seen:?}");
+        assert_eq!(seen.len(), 11, "{seen:?}");
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.stack, vec![PageKey::Settings]);
+    }
+
+    #[test]
+    fn home_offers_what_you_last_played_from() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        app.demo_open(PageKey::Home, 0);
+        let mixes = app.pages[&PageKey::Home].rows.len();
+
+        // Play a song from inside a playlist, then go back Home.
+        let key = PageKey::Collection(Source::Spotify, "chill".into());
+        app.demo_page(key.clone(), tracks(None).into_iter().map(Row::Track).collect());
+        app.pages.get_mut(&key).unwrap().collection = Some(Collection {
+            source: Source::Spotify,
+            kind: CollectionKind::Playlist,
+            id: "chill".into(),
+            title: "Chill".into(),
+            subtitle: String::new(),
+            artist: None,
+            art: None,
+            spotify_uri: None,
+        });
+        app.demo_open(PageKey::Playlists(Source::Spotify), 0);
+        app.stack.push(PageKey::Collection(Source::Spotify, "chill".into()));
+        press(&mut app, KeyCode::Enter);
+        app.demo_open(PageKey::Home, 1);
+
+        let rows = &app.pages[&PageKey::Home].rows;
+        assert!(rows.len() > mixes);
+        assert!(matches!(&rows[0], Row::Header(h) if h == "Jump back in"));
+        assert!(matches!(&rows[1], Row::Collection(c) if c.id == "chill"));
+        // Enter opens it again.
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.stack.last(), Some(&PageKey::Collection(Source::Spotify, "chill".into())));
     }
 }

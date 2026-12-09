@@ -29,7 +29,8 @@ pub enum Item {
     DeviceName,
     Theme,
     ScrollText,
-    Motion,
+    Lyrics,
+    Bars,
     Discord,
 }
 
@@ -56,7 +57,8 @@ pub const LINES: &[Line] = &[
     Line::Header("LOOK", None),
     Line::Item(Item::Theme),
     Line::Item(Item::ScrollText),
-    Line::Item(Item::Motion),
+    Line::Item(Item::Lyrics),
+    Line::Item(Item::Bars),
     Line::Gap,
     Line::Header("DISCORD", None),
     Line::Item(Item::Discord),
@@ -76,6 +78,7 @@ pub enum Job {
 
 /// yt-dlp browser names and how hum shows them.
 pub const BROWSERS: &[(&str, &str)] = &[
+    ("window", "A sign-in window"),
     ("chrome", "Chrome"),
     ("firefox", "Firefox"),
     ("safari", "Safari"),
@@ -139,7 +142,7 @@ fn source_of(item: Item) -> Option<Source> {
 
 impl App {
     fn browser(&self) -> (usize, &'static str, &'static str) {
-        let name = self.cfg.youtube.browser.as_deref().unwrap_or("chrome");
+        let name = self.cfg.youtube.browser.as_deref().unwrap_or("window");
         let i = BROWSERS.iter().position(|(k, _)| *k == name).unwrap_or(0);
         (i, BROWSERS[i].0, BROWSERS[i].1)
     }
@@ -267,9 +270,13 @@ impl App {
                 let label = if self.cfg.scroll_text { "On" } else { "Off" };
                 View { choice: true, ..view("Scroll long titles", label.to_string(), Tone::Plain) }
             }
-            Item::Motion => {
-                let label = if self.cfg.motion { "On" } else { "Off" };
-                View { choice: true, ..view("Motion", label.to_string(), Tone::Plain) }
+            Item::Lyrics => {
+                let label = if self.cfg.lyrics { "On" } else { "Off" };
+                View { choice: true, ..view("Lyrics in now playing", label.to_string(), Tone::Plain) }
+            }
+            Item::Bars => {
+                let label = if self.cfg.bars { "On" } else { "Off" };
+                View { choice: true, ..view("Bars under the cover", label.to_string(), Tone::Plain) }
             }
             Item::Discord => {
                 use crate::discord::{CLIENT_ID, Link};
@@ -288,6 +295,16 @@ impl App {
             v.choice = false;
         }
         v
+    }
+
+    pub(crate) fn toggle_lyrics(&mut self) {
+        self.cfg.lyrics = !self.cfg.lyrics;
+        self.persist(&["lyrics"], self.cfg.lyrics);
+    }
+
+    pub(crate) fn toggle_bars(&mut self) {
+        self.cfg.bars = !self.cfg.bars;
+        self.persist(&["bars"], self.cfg.bars);
     }
 
     fn persist(&mut self, path: &[&str], value: impl Into<toml_edit::Value>) {
@@ -375,14 +392,20 @@ impl App {
             | Item::Audio
             | Item::Theme
             | Item::ScrollText
-            | Item::Motion
+            | Item::Lyrics
+            | Item::Bars
             | Item::Discord => self.cycle(item, 1),
             Item::YouTubeAccount => {
                 let (_, key, name) = self.browser();
-                self.say(Kind::Info, format!("Reading your sign-in from {name}. macOS may ask for keychain access."));
-                self.run_job(Job::YouTubeLogin, async move {
-                    crate::setup::youtube_cookies(key).await.map(|n| n.to_string())
-                });
+                if key == "window" {
+                    self.say(Kind::Info, "Sign in to YouTube Music in the window that opened.");
+                } else {
+                    self.say(
+                        Kind::Info,
+                        format!("Reading your sign-in from {name}. macOS may ask for keychain access."),
+                    );
+                }
+                self.run_job(Job::YouTubeLogin, async move { crate::setup::youtube_cookies(Some(key)).await });
             }
             Item::DeviceName => {
                 let cur = self.cfg.spotify.device_name.clone();
@@ -459,10 +482,8 @@ impl App {
                 self.cfg.scroll_text = !self.cfg.scroll_text;
                 self.persist(&["scroll_text"], self.cfg.scroll_text);
             }
-            Item::Motion => {
-                self.cfg.motion = !self.cfg.motion;
-                self.persist(&["motion"], self.cfg.motion);
-            }
+            Item::Lyrics => self.toggle_lyrics(),
+            Item::Bars => self.toggle_bars(),
             Item::Discord if !crate::discord::CLIENT_ID.is_empty() => {
                 self.cfg.discord = !self.cfg.discord;
                 self.persist(&["discord"], self.cfg.discord);
@@ -542,9 +563,8 @@ impl App {
     pub(crate) fn on_job(&mut self, job: Job, r: Result<String, String>) {
         self.settings.jobs.remove(&job);
         match (job, r) {
-            (Job::YouTubeLogin, Ok(n)) => {
-                let n: usize = n.parse().unwrap_or(0);
-                self.say(Kind::Ok, format!("Signed in to YouTube Music · {} liked songs", crate::app::thousands(n)));
+            (Job::YouTubeLogin, Ok(line)) => {
+                self.say(Kind::Ok, line.trim_end_matches('.').to_string());
                 self.connect_sources();
                 self.refresh_source(Source::YouTube);
                 self.restart_mpv();

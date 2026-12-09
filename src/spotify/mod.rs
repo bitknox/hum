@@ -9,7 +9,7 @@
 
 pub mod session;
 
-use crate::model::{Collection, CollectionKind, Source, Track};
+use crate::model::{Collection, CollectionKind, LyricLine, Lyrics, Source, Track};
 use anyhow::{Context, Result, anyhow, bail};
 use librespot_core::{Session, SpotifyUri};
 use librespot_metadata::{Album, Metadata};
@@ -273,6 +273,41 @@ impl Spotify {
     }
 
     /// A Pathfinder query, trying each known hash until one isn't retired.
+    /// A track's lyrics, timed per line when Spotify has the timing. None when it has none.
+    /// Whether the song is in Liked Songs.
+    pub async fn is_liked(&self, uri: &str) -> Result<bool> {
+        let s = self.s().await?;
+        let found = s.spclient().collection_contains("collection", &[uri]).await.map_err(err)?;
+        Ok(found.first().copied().unwrap_or(false))
+    }
+
+    /// Add the song to Liked Songs, or take it out, the way the heart in Spotify's apps does.
+    pub async fn set_liked(&self, uri: &str, like: bool) -> Result<()> {
+        let s = self.s().await?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let item = librespot_protocol::collection2v2::CollectionItem {
+            uri: uri.to_string(),
+            added_at: now as i32,
+            is_removed: !like,
+            ..Default::default()
+        };
+        s.spclient().write_collection("collection", vec![item]).await.map_err(err)
+    }
+
+    pub async fn lyrics(&self, uri: &str) -> Result<Option<Lyrics>> {
+        let s = self.s().await?;
+        let id = uri.rsplit(':').next().unwrap_or(uri);
+        let path = format!("/color-lyrics/v2/track/{id}?format=json&vocalRemoval=false&market=from_token");
+        let mut headers = http::HeaderMap::new();
+        headers.insert("app-platform", http::HeaderValue::from_static("WebPlayer"));
+        headers.insert(http::header::ACCEPT, http::HeaderValue::from_static("application/json"));
+        match s.spclient().request(&http::Method::GET, &path, Some(headers), None).await {
+            Ok(b) => Ok(parse_lyrics(&serde_json::from_slice(&b)?)),
+            Err(e) if e.kind == librespot_core::error::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(err(e)),
+        }
+    }
+
     async fn pathfinder(&self, op: &str, hashes: &[&str], vars: Value) -> Result<Value> {
         let s = self.s().await?;
         let mut last = None;
@@ -288,6 +323,25 @@ impl Spotify {
             last.map(|e| format!(" ({e})")).unwrap_or_default()
         ))
     }
+}
+
+fn parse_lyrics(v: &Value) -> Option<Lyrics> {
+    let l = v.get("lyrics")?;
+    let synced = l["syncType"] == "LINE_SYNCED";
+    let lines: Vec<LyricLine> = l["lines"]
+        .as_array()?
+        .iter()
+        .map(|line| LyricLine {
+            at_ms: synced.then(|| line["startTimeMs"].as_str().and_then(|t| t.parse().ok())).flatten(),
+            // Spotify marks instrumental gaps with a note.
+            text: line["words"].as_str().unwrap_or_default().replace('♪', "").trim().to_string(),
+        })
+        .collect();
+    if lines.iter().all(|l| l.text.is_empty()) {
+        return None;
+    }
+    let by = l["providerDisplayName"].as_str().filter(|p| !p.is_empty()).map(String::from);
+    Some(Lyrics { lines, synced, by })
 }
 
 fn err(e: librespot_core::Error) -> anyhow::Error {
@@ -383,8 +437,27 @@ fn plain_text(html: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn descriptions_lose_links_and_escapes() {
         assert_eq!(super::plain_text("With <a href=\"spotify:artist:1\">Mili</a> &amp; Kerusu"), "With Mili & Kerusu");
+    }
+
+    #[test]
+    fn timed_lyrics_keep_their_times() {
+        let v = json!({ "lyrics": { "syncType": "LINE_SYNCED", "providerDisplayName": "Musixmatch", "lines": [
+            { "startTimeMs": "1000", "words": "one" },
+            { "startTimeMs": "4000", "words": "♪" },
+            { "startTimeMs": "6000", "words": "two" }
+        ] } });
+        let l = parse_lyrics(&v).unwrap();
+        assert!(l.synced);
+        assert_eq!(l.lines[2].at_ms, Some(6000));
+        assert_eq!(l.lines[1].text, "");
+        assert_eq!(l.line_at(500), None);
+        assert_eq!(l.line_at(5000), Some(1));
+        assert_eq!(l.line_at(60_000), Some(2));
+        assert_eq!(l.by.as_deref(), Some("Musixmatch"));
     }
 }

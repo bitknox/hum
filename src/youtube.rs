@@ -6,7 +6,7 @@
 //! `musicResponsiveListItemRenderer` (song rows) and `musicTwoRowItemRenderer`
 //! (playlist and album tiles).
 
-use crate::model::{Collection, CollectionKind, Source, Track, parse_duration};
+use crate::model::{Collection, CollectionKind, LyricLine, Lyrics, Source, Track, parse_duration};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
@@ -24,7 +24,9 @@ const SEARCH_ALBUMS: &str = "EgWKAQIYAWoMEA4QChADEAQQCRAF";
 
 pub struct YouTube {
     http: reqwest::Client,
-    cookie_header: String,
+    /// The youtube.com cookies, kept current as YouTube Music rotates them.
+    cookies: std::sync::Mutex<Vec<(String, String)>>,
+    cookies_file: std::path::PathBuf,
     sapisid: Option<String>,
 }
 
@@ -45,15 +47,61 @@ impl YouTube {
         // signed out (empty library, no error), so they count as signed out.
         let has = |n: &str| cookies.iter().any(|(k, _)| k == n);
         let sapisid = sapisid.filter(|_| has("SAPISID") && (has("SID") || has("__Secure-1PSID")));
-        let cookie_header = cookies.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; ");
-        Ok(Self { http: reqwest::Client::new(), cookie_header, sapisid })
+        Ok(Self {
+            http: reqwest::Client::new(),
+            cookies: std::sync::Mutex::new(cookies),
+            cookies_file: cookies_file.to_path_buf(),
+            sapisid,
+        })
+    }
+
+    fn cookie_header(&self) -> String {
+        let c = self.cookies.lock().unwrap();
+        c.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; ")
+    }
+
+    /// YouTube Music rotates the session cookies (`__Secure-1PSIDTS`, `SIDCC` and others) in its
+    /// answers. Keeping the new values, in memory and in the file mpv also reads, keeps the
+    /// sign-in alive; the old values soon stop working.
+    fn keep_rotated(&self, headers: &reqwest::header::HeaderMap) {
+        let fresh: Vec<(String, String)> = headers
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|h| h.to_str().ok())
+            .filter_map(|h| h.split(';').next()?.split_once('='))
+            .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+            .collect();
+        let mut changed = Vec::new();
+        {
+            let mut c = self.cookies.lock().unwrap();
+            for (k, v) in fresh {
+                if let Some(old) = c.iter_mut().find(|(n, _)| *n == k)
+                    && old.1 != v
+                    && !v.is_empty()
+                {
+                    old.1 = v.clone();
+                    changed.push((k, v));
+                }
+            }
+        }
+        if changed.is_empty() {
+            return;
+        }
+        if let Ok(text) = std::fs::read_to_string(&self.cookies_file) {
+            let _ = crate::config::write_private(&self.cookies_file, update_cookie_file(&text, &changed).as_bytes());
+        }
     }
 
     pub fn is_signed_in(&self) -> bool {
         self.sapisid.is_some()
     }
 
-    async fn post(&self, endpoint: &str, mut body: Value, query: &[(&str, &str)]) -> Result<Value> {
+    async fn post(&self, endpoint: &str, body: Value, query: &[(&str, &str)]) -> Result<Value> {
+        self.post_as(endpoint, body, query, true).await
+    }
+
+    /// `account`: the answer only means something signed in, so a signed-out answer is an error.
+    async fn post_as(&self, endpoint: &str, mut body: Value, query: &[(&str, &str)], account: bool) -> Result<Value> {
         body["context"] = json!({
             "client": { "clientName": "WEB_REMIX", "clientVersion": CLIENT_VERSION, "hl": "en" },
             "user": {}
@@ -68,12 +116,13 @@ impl YouTube {
             .header("X-Origin", ORIGIN)
             .header("Referer", format!("{ORIGIN}/"))
             .header("X-Goog-AuthUser", "0")
-            .header("Cookie", &self.cookie_header)
+            .header("Cookie", self.cookie_header())
             .json(&body);
         if let Some(sapisid) = &self.sapisid {
             req = req.header("Authorization", sapisid_hash(sapisid));
         }
         let resp = req.send().await?;
+        self.keep_rotated(resp.headers());
         let status = resp.status();
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
@@ -82,7 +131,13 @@ impl YouTube {
             }
             bail!("YouTube Music {endpoint}: {status} {}", text.chars().take(200).collect::<String>());
         }
-        Ok(resp.json().await?)
+        let v: Value = resp.json().await?;
+        // An expired sign-in gets no error: YouTube Music answers as if signed out, with an empty
+        // library. Its tracking params still say so.
+        if account && self.sapisid.is_some() && answered_signed_out(&v) {
+            bail!("YouTube Music no longer accepts the sign-in. Run `hum login youtube` again.");
+        }
+        Ok(v)
     }
 
     /// Browse a page and follow its continuations, collecting everything.
@@ -103,6 +158,46 @@ impl YouTube {
             pages.push(page);
         }
         Ok(pages)
+    }
+
+    /// A song's lyrics, from the Lyrics tab of its watch page. None when it has none. They need no
+    /// account, so they keep working when the sign-in has lapsed.
+    pub async fn lyrics(&self, video_id: &str) -> Result<Option<Lyrics>> {
+        let next = self.post_as("next", json!({ "videoId": video_id }), &[], false).await?;
+        let mut tabs = Vec::new();
+        walk(&next, "tabRenderer", &mut tabs);
+        let Some(id) = tabs.iter().find_map(|t| {
+            t.pointer("/endpoint/browseEndpoint/browseId").and_then(Value::as_str).filter(|id| id.starts_with("MPLYt"))
+        }) else {
+            return Ok(None);
+        };
+        let page = self.post_as("browse", json!({ "browseId": id }), &[], false).await?;
+        Ok(parse_lyrics(&page))
+    }
+
+    /// The name of the signed-in account (or channel), as YouTube Music's account menu shows it.
+    pub async fn account_name(&self) -> Result<Option<String>> {
+        let v = self.post("account/account_menu", json!({}), &[]).await?;
+        let mut found = Vec::new();
+        walk(&v, "activeAccountHeaderRenderer", &mut found);
+        let runs = found.first().and_then(|h| h.pointer("/accountName/runs")).and_then(Value::as_array);
+        let name: String = runs.into_iter().flatten().filter_map(|r| r["text"].as_str()).collect();
+        Ok(Some(name).filter(|n| !n.is_empty()))
+    }
+
+    /// Whether the signed-in account likes this song.
+    pub async fn is_liked(&self, video_id: &str) -> Result<bool> {
+        let next = self.post("next", json!({ "videoId": video_id }), &[]).await?;
+        let mut found = Vec::new();
+        walk(&next, "likeStatus", &mut found);
+        Ok(found.iter().any(|s| s.as_str() == Some("LIKE")))
+    }
+
+    /// Like the song, or take the like back. YouTube Music learns from both.
+    pub async fn set_liked(&self, video_id: &str, like: bool) -> Result<()> {
+        let endpoint = if like { "like/like" } else { "like/removelike" };
+        self.post(endpoint, json!({ "target": { "videoId": video_id } }), &[]).await?;
+        Ok(())
     }
 
     /// One raw browse response, for `hum __yt`.
@@ -163,6 +258,29 @@ impl YouTube {
     }
 }
 
+fn parse_lyrics(page: &Value) -> Option<Lyrics> {
+    let mut shelves = Vec::new();
+    walk(page, "musicDescriptionShelfRenderer", &mut shelves);
+    let shelf = shelves.first()?;
+    let text = text_of(shelf.get("description")?);
+    if text.trim().is_empty() {
+        return None;
+    }
+    let by = shelf.get("footer").map(text_of).map(|f| f.trim_start_matches("Source:").trim().to_string());
+    let lines = text.lines().map(|l| LyricLine { at_ms: None, text: l.trim().to_string() }).collect();
+    Some(Lyrics { lines, synced: false, by: by.filter(|b| !b.is_empty()) })
+}
+
+fn answered_signed_out(v: &Value) -> bool {
+    v.pointer("/responseContext/serviceTrackingParams")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t.get("params").and_then(Value::as_array))
+        .flatten()
+        .any(|p| p["key"] == "logged_in" && p["value"] == "0")
+}
+
 pub fn watch_url(video_id: &str) -> String {
     format!("{ORIGIN}/watch?v={video_id}")
 }
@@ -174,6 +292,26 @@ fn sapisid_hash(sapisid: &str) -> String {
     let digest = h.finalize();
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     format!("SAPISIDHASH {ts}_{hex}")
+}
+
+/// The cookie file with new values for `changed` cookies on youtube.com lines.
+fn update_cookie_file(text: &str, changed: &[(String, String)]) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let bare = line.strip_prefix("#HttpOnly_").unwrap_or(line);
+        let mut f: Vec<&str> = bare.split('\t').collect();
+        let youtube = f.first().is_some_and(|d| d.trim_start_matches('.').ends_with("youtube.com"));
+        let new = (f.len() >= 7 && youtube).then(|| changed.iter().find(|(k, _)| *k == f[5])).flatten();
+        match new {
+            Some((_, v)) if !bare.starts_with('#') => {
+                f[6] = v;
+                let prefix = if line.starts_with("#HttpOnly_") { "#HttpOnly_" } else { "" };
+                out.push(format!("{prefix}{}", f.join("\t")));
+            }
+            _ => out.push(line.to_string()),
+        }
+    }
+    out.join("\n") + "\n"
 }
 
 /// (name, value) pairs for youtube.com / google.com from a Netscape cookie jar.
@@ -470,5 +608,46 @@ pub fn err_if_signed_out(yt: &YouTube) -> Result<()> {
         Err(anyhow!(
             "hum's copy of your YouTube sign-in is incomplete. Sign in again in Settings, or run `hum login youtube`."
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotated_cookies_replace_the_old_ones_in_the_file() {
+        let file = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1\tSIDCC\told\n#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1\t__Secure-1PSIDTS\told\n.youtube.com\tTRUE\t/\tTRUE\t1\tSID\tsame\n";
+        let out = update_cookie_file(file, &[("SIDCC".into(), "new".into()), ("__Secure-1PSIDTS".into(), "ts".into())]);
+        assert!(out.contains("\tSIDCC\tnew\n"));
+        assert!(out.contains("#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1\t__Secure-1PSIDTS\tts\n"));
+        assert!(out.contains("\tSID\tsame\n"));
+        assert_eq!(parse_netscape_cookies(&out).len(), 3);
+    }
+
+    #[test]
+    fn a_signed_out_answer_is_noticed() {
+        let out = json!({ "responseContext": { "serviceTrackingParams": [
+            { "service": "GFEEDBACK", "params": [{ "key": "logged_in", "value": "0" }] }
+        ] } });
+        let ok = json!({ "responseContext": { "serviceTrackingParams": [
+            { "service": "GFEEDBACK", "params": [{ "key": "logged_in", "value": "1" }] }
+        ] } });
+        assert!(answered_signed_out(&out));
+        assert!(!answered_signed_out(&ok));
+        assert!(!answered_signed_out(&json!({})));
+    }
+
+    #[test]
+    fn lyrics_come_from_the_description_shelf() {
+        let page = json!({ "contents": { "sectionListRenderer": { "contents": [{ "musicDescriptionShelfRenderer": {
+            "description": { "runs": [{ "text": "one\ntwo\n\nthree" }] },
+            "footer": { "runs": [{ "text": "Source: LyricFind" }] }
+        } }] } } });
+        let l = parse_lyrics(&page).unwrap();
+        assert_eq!(l.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["one", "two", "", "three"]);
+        assert!(!l.synced);
+        assert_eq!(l.by.as_deref(), Some("LyricFind"));
+        assert!(parse_lyrics(&json!({})).is_none());
     }
 }

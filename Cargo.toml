@@ -41,12 +41,19 @@ toml = "1.2.3"
 toml_edit = "0.25.21"
 unicode-width = "0.2"
 url = "2.5.9"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc = "0.2.7"
+
+# The sound bars listen to what's playing: a Core Audio process tap on macOS, WASAPI loopback on
+# Windows. Linux reads the default monitor source through parec instead, with no build deps.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+cpal = "0.18.2"
 
 [profile.release]
 lto = "thin"

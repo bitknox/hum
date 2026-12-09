@@ -1,6 +1,6 @@
 //! The few types everything else shares.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Source {
     YouTube,
     Spotify,
@@ -27,13 +27,13 @@ pub struct Track {
     pub art: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CollectionKind {
     Playlist,
     Album,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Collection {
     pub source: Source,
     pub kind: CollectionKind,
@@ -88,4 +88,30 @@ pub fn parse_duration(s: &str) -> Option<u64> {
         total = total * 60 + p.parse::<u64>().ok()?;
     }
     Some(total * 1000)
+}
+
+/// A song's words, from the service that plays it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Lyrics {
+    pub lines: Vec<LyricLine>,
+    /// Whether each line knows when it's sung.
+    pub synced: bool,
+    /// Who supplied them, as the service credits it (Musixmatch, LyricFind…).
+    pub by: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LyricLine {
+    pub at_ms: Option<u64>,
+    pub text: String,
+}
+
+impl Lyrics {
+    /// The line being sung at `pos_ms`, for synced lyrics.
+    pub fn line_at(&self, pos_ms: u64) -> Option<usize> {
+        if !self.synced {
+            return None;
+        }
+        self.lines.iter().rposition(|l| l.at_ms.is_some_and(|t| t <= pos_ms))
+    }
 }

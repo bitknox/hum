@@ -1,0 +1,10 @@
+---
+// The wordmark's wave tail as a line: the played part and the ripple in accent, the rest in line.
+interface Props { played: string; class?: string }
+const { played, class: cls = "" } = Astro.props;
+---
+<div class:list={["hum-wave", cls]} style={`--played: ${played}`} role="presentation">
+  <span class="hum-wave__played"></span>
+  <svg viewBox="0 0 96 32" aria-hidden="true"><path d="M0 16C6 16 10 30 22 27C32 24 36 6 48 8C56 9 60 21 68 20C74 19 78 13 84 14C88 15 92 16 96 16" /></svg>
+  <span class="hum-wave__rest"></span>
+</div>

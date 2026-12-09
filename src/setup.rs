@@ -37,7 +37,6 @@ pub fn soloist_days_left(bin: &Path) -> Option<i64> {
 /// request to YouTube would come back with cookie updates that sign the copy
 /// out, so it gets one that can never resolve (.invalid is reserved).
 const COOKIE_PROBE: &str = "https://hum-cookie-export.invalid/";
-const BROWSERS: &str = "chrome, firefox, safari, brave, edge, chromium, opera, vivaldi, zen";
 
 /// Write the example config the first time hum runs.
 pub fn init_config() -> Result<()> {
@@ -70,14 +69,43 @@ fn zen_profile() -> Result<PathBuf> {
 
 /// Copy the YouTube sign-in from `browser` into hum's cookie file and check
 /// it works. Returns the number of liked songs. Prints nothing.
-pub async fn youtube_cookies(browser: &str) -> Result<usize> {
+/// Sign in to YouTube Music and return a line saying who and what the sign-in sees. `from` is a
+/// browser to copy the sign-in from; None or "window" opens hum's own sign-in window instead.
+pub async fn youtube_cookies(from: Option<&str>) -> Result<String> {
+    let from = from.filter(|b| *b != "window");
+    let text = match from {
+        None => crate::signin::sign_in().await?,
+        Some(browser) => copy_from_browser(browser).await?,
+    };
+    let dest = Config::load()?.cookies_path();
+    config::write_private(&dest, text.as_bytes())?;
+    let yt = YouTube::new(&dest)?;
+    youtube::err_if_signed_out(&yt)?;
+    let liked = yt.liked_songs().await.context("YouTube Music didn't accept the sign-in")?.len();
+    let playlists = yt.playlists().await.map(|p| p.len()).unwrap_or(0);
+    let name = yt.account_name().await.ok().flatten();
+    let _ = config::save(&["youtube", "browser"], from.unwrap_or("window").to_lowercase());
+    Ok(signed_in_line(name.as_deref(), liked, playlists))
+}
+
+/// "Signed in to YouTube Music as Ada. 12 playlists, no liked songs yet."
+fn signed_in_line(name: Option<&str>, liked: usize, playlists: usize) -> String {
+    let count = |n: usize, one: &str, many: &str| match n {
+        1 => format!("1 {one}"),
+        n => format!("{} {many}", crate::app::thousands(n)),
+    };
+    let who = name.map(|n| format!(" as {n}")).unwrap_or_default();
+    let liked = if liked == 0 { "no liked songs yet".to_string() } else { count(liked, "liked song", "liked songs") };
+    format!("Signed in to YouTube Music{who}. {}, {liked}.", count(playlists, "playlist", "playlists"))
+}
+
+/// The youtube.com cookies from a browser you're already signed in with, via yt-dlp.
+async fn copy_from_browser(browser: &str) -> Result<String> {
     let spec = if browser.eq_ignore_ascii_case("zen") {
         format!("firefox:{}", zen_profile()?.display())
     } else {
         browser.to_lowercase()
     };
-    let cfg = Config::load()?;
-    let dest = cfg.cookies_path();
     let tmp = config::data_dir().join("cookies-export.tmp");
     // Create it private first; yt-dlp keeps the mode when it rewrites the file.
     // yt-dlp also reads it first, and rejects a file without this header.
@@ -118,24 +146,17 @@ pub async fn youtube_cookies(browser: &str) -> Result<usize> {
         }
         bail!("couldn't read {browser}'s cookies: {why}");
     }
-    config::write_private(&dest, (kept.join("\n") + "\n").as_bytes())?;
-
-    let yt = YouTube::new(&dest)?;
-    youtube::err_if_signed_out(&yt)?;
-    let liked = yt.liked_songs().await.context("YouTube Music didn't accept the sign-in")?;
-    let _ = config::save(&["youtube", "browser"], browser.to_lowercase());
-    Ok(liked.len())
+    Ok(kept.join("\n") + "\n")
 }
 
 pub async fn login_youtube(browser: Option<String>) -> Result<()> {
-    let Some(browser) = browser else {
-        bail!(
-            "tell hum which browser you're signed in to YouTube Music with:\n\n  hum login youtube --browser firefox\n\nBrowsers: {BROWSERS}"
-        );
-    };
-    println!("Reading your YouTube sign-in from {browser}. macOS may ask to allow keychain access.");
-    let n = youtube_cookies(&browser).await?;
-    println!("✓ Signed in to YouTube Music. {} liked songs.", crate::app::thousands(n));
+    match &browser {
+        None => println!(
+            "Sign in to YouTube Music in the window that opened. It closes by itself within half a minute of you signing in."
+        ),
+        Some(b) => println!("Reading your YouTube sign-in from {b}. macOS may ask to allow keychain access."),
+    }
+    println!("✓ {}", youtube_cookies(browser.as_deref()).await?);
     println!("  Cookies are in {} (only you can read it).", Config::load()?.cookies_path().display());
     Ok(())
 }
@@ -317,7 +338,7 @@ pub async fn doctor() -> Result<()> {
             None => line(Some(false), format!("yt-dlp not found. {}.", crate::platform::install_hint("yt-dlp"))),
         }
         match YouTube::new(&cfg.cookies_path()) {
-            Err(_) => line(Some(false), "Not signed in. Run `hum login youtube --browser <browser>`."),
+            Err(_) => line(Some(false), "Not signed in. Run `hum login youtube`."),
             Ok(yt) if !yt.is_signed_in() => line(Some(false), "Cookies are signed out. Run `hum login youtube`."),
             Ok(yt) => match yt.liked_songs().await {
                 Ok(l) => line(Some(true), format!("Signed in. {} liked songs.", crate::app::thousands(l.len()))),
@@ -358,4 +379,18 @@ pub async fn doctor() -> Result<()> {
     }
     println!("Logs     {}", config::data_dir().display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sign_in_line_says_who_and_what() {
+        assert_eq!(
+            signed_in_line(Some("Ada"), 0, 3),
+            "Signed in to YouTube Music as Ada. 3 playlists, no liked songs yet."
+        );
+        assert_eq!(signed_in_line(None, 1200, 1), "Signed in to YouTube Music. 1 playlist, 1,200 liked songs.");
+    }
 }

@@ -1,0 +1,261 @@
+---
+import "@fontsource-variable/figtree";
+import "@fontsource-variable/jetbrains-mono";
+import "../styles/site.css";
+import "../styles/components.css";
+import { Image } from "astro:assets";
+import Wave from "../components/Wave.astro";
+import CopyButton from "../components/CopyButton.astro";
+import hero from "../../../docs/assets/readme/hero.webp";
+import nowPlaying from "../../../docs/assets/readme/now-playing.webp";
+import madeForYou from "../../../docs/assets/readme/made-for-you.webp";
+import narrow from "../../../docs/assets/readme/narrow.webp";
+
+const title = "hum, music without the bloat";
+const description =
+  "No Electron. No web view. Your YouTube Music and Spotify libraries in a terminal player that uses about 40 MB of memory.";
+const og = new URL("/og.png", Astro.site);
+
+const platforms = [
+  { id: "macos", name: "macOS", cmd: "brew install bitknox/tap/hum", note: "Brings mpv, yt-dlp and Deno along. On an Intel Mac, hum plays YouTube Music only." },
+  { id: "linux", name: "Linux", cmd: "curl -fsSL https://humtui.dev/install.sh | sh", note: "Then mpv, yt-dlp and Deno from your package manager; the script says which are missing. With Homebrew, brew install bitknox/tap/hum does it all." },
+  { id: "windows", name: "Windows", cmd: "scoop bucket add extras\nscoop bucket add hum https://github.com/bitknox/scoop-bucket\nscoop install hum", note: "Needs Scoop. Brings mpv, yt-dlp and Deno along." },
+];
+
+const mark =
+  "M30 40V150M30 118C30 101 42 90 58 90C74 90 86 101 86 118V150M116 90V122C116 139 128 150 144 150C160 150 172 139 172 122M172 90V150M202 150V90M202 116C202 100 211 90 224 90C237 90 246 100 246 116V150M246 116C246 100 255 90 268 90C281 90 290 100 290 116V126C290 146 304 152 314 138C322 127 330 124 338 132C344 138 350 140 356 135C360 131 364 130 368 132";
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="theme-color" content="#0d121a" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f5f6f9" media="(prefers-color-scheme: light)" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:image" content={og} />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script is:inline>document.documentElement.classList.add("js");</script>
+  </head>
+  <body>
+    <div class="page">
+
+      <div class="wrap">
+        <header class="hum-header">
+          <a class="hum-header__mark" href="/" aria-label="hum, home"><svg viewBox="20 30 358 132" aria-hidden="true"><path d={mark} pathLength="1"></path></svg></a>
+          <nav aria-label="Main">
+            <a href="#install">Install</a>
+            <a class="hum-btn is-quiet" href="https://github.com/bitknox/hum">GitHub</a>
+          </nav>
+        </header>
+
+        <main>
+          <section class="hero">
+            <h1 class="display">Music without the bloat.</h1>
+            <p class="lead">{description}</p>
+            <div class="install" id="install">
+              <div class="platforms" role="tablist" aria-label="Your system">
+                {platforms.map((p, i) => (
+                  <button role="tab" type="button" id={`tab-${p.id}`} aria-controls={`panel-${p.id}`} aria-selected={i === 0 ? "true" : "false"} tabindex={i === 0 ? 0 : -1} data-platform={p.id}>{p.name}</button>
+                ))}
+              </div>
+              {platforms.map((p, i) => (
+                <div role="tabpanel" id={`panel-${p.id}`} aria-labelledby={`tab-${p.id}`} hidden={i !== 0}>
+                  <div class="hum-command"><pre><code>{p.cmd}</code></pre><CopyButton /></div>
+                  <p class="small">{p.note}</p>
+                </div>
+              ))}
+            </div>
+            <Wave class="hero-wave" played="14%" />
+          </section>
+        </main>
+      </div>
+
+      <section class="band band--deep" data-theme="dark" aria-label="hum, playing">
+        <div class="wrap">
+          <div class="stage">
+            <figure class="shot stage__back">
+              <Image src={hero} widths={[880, 1320, 1760, 2722]} sizes="(max-width: 720px) 100vw, 880px" loading="eager" fetchpriority="high" alt="hum in a wide terminal: the cover of Ágætis byrjun by Sigur Rós on the left with Svefn-g-englar playing from Spotify, and Spotify's liked songs on the right" />
+            </figure>
+            <figure class="shot stage__front">
+              <Image src={nowPlaying} widths={[520, 780, 1040, 1560]} sizes="(max-width: 720px) 80vw, 520px" loading="eager" alt="The now playing view: the Dummy cover large in the middle, Glory Box by Portishead, its progress and the volume" />
+            </figure>
+            <div class="strip" role="img" aria-label="Glory Box by Portishead, playing">
+              <span class="strip__song"><b>Glory Box</b> <span class="c">Portishead</span></span>
+              <span class="strip__bar"><span class="strip__time"></span><span class="strip__track"><span class="strip__played"></span></span><span>5:08</span></span>
+            </div>
+          </div>
+          <p class="small stage__credit">Real songs and covers. The album art belongs to the artists and their labels.</p>
+
+          <div class="split split--bleed">
+            <div class="split__text">
+              <h2 class="title">Spotify's mixes, without Spotify's app.</h2>
+              <p class="body">Daily Mixes, Discover Weekly and the DJ, next to your YouTube Music library.</p>
+            </div>
+            <figure class="shot bleed">
+              <Image src={madeForYou} widths={[720, 1080, 1440, 2216]} sizes="(max-width: 720px) 100vw, 900px" alt="Spotify's Made For You in hum: shelves of mixes, the DJ, Discover Weekly and Release Radar" />
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap band--plain">
+        <div class="split">
+          <div class="split__text">
+            <h2 class="title">Leave it open all day.</h2>
+            <p class="body">One 18 MB program, written in Rust. Next to no CPU while it waits. No account, and no server of its own.</p>
+          </div>
+          <div class="hum-command meter"><pre><code><span class="c">$</span> <span class="typed">ps -o rss,%cpu,comm -p $(pgrep -x hum)</span>
+<span class="out">   RSS  %CPU COMM
+ 32432   0.5 hum</span></code></pre></div>
+        </div>
+      </section>
+
+      <div class="wrap"><Wave class="divider" played="46%" /></div>
+
+      <section class="wrap band--plain">
+        <div class="pane">
+          <span class="pane__title">platforms</span>
+          <div class="split split--flip">
+            <figure class="shot">
+              <Image src={narrow} widths={[540, 810, 1080, 1610]} sizes="(max-width: 720px) 100vw, 540px" alt="hum in a narrow terminal: the queue, with the player as a strip along the bottom" />
+            </figure>
+            <div class="split__text">
+              <h2 class="display platforms-title"><span class="ln">macOS,</span> <span class="ln">Linux,</span> <span class="ln">Windows.</span></h2>
+              <p class="body">Any terminal, any width. Under 100 columns, the player folds into a strip along the bottom.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div class="wrap"><Wave class="divider" played="72%" /></div>
+
+      <div class="wrap">
+        <section class="signin">
+          <h2 class="title">Then sign in.</h2>
+          <div class="hum-command"><pre><code>hum login youtube
+hum login spotify
+hum login soloist
+hum</code></pre><CopyButton /></div>
+          <p class="small">Spotify needs Premium. <code>hum doctor</code> says what's missing, and <kbd class="hum-key">?</kbd> in hum lists the keys.</p>
+        </section>
+
+        <footer class="footer">
+          <Wave class="divider" played="calc(100% - 104px)" />
+          <div class="row">
+            <a class="hum-header__mark" href="/" aria-label="hum, home"><svg viewBox="20 30 358 132" aria-hidden="true"><path d={mark}></path></svg></a>
+            <nav aria-label="Footer">
+              <a href="https://github.com/bitknox/hum">Source</a>
+              <a href="https://github.com/bitknox/hum/issues">Issues</a>
+              <a href="https://github.com/bitknox/hum/blob/main/LICENSE">MIT licence</a>
+            </nav>
+          </div>
+          <p class="small">hum isn't made by, or connected with, Spotify or Google. It uses APIs that aren't public, so a change on their side can break part of it until hum catches up.</p>
+        </footer>
+      </div>
+    </div>
+
+    <script>
+      // Platform tabs: the visitor's own system first, arrow keys between tabs, and one underline
+      // that glides to the chosen tab and takes its width.
+      const list = document.querySelector<HTMLElement>(".platforms")!;
+      const tabs = [...list.querySelectorAll<HTMLButtonElement>("[role=tab]")];
+
+      function choose(tab: HTMLButtonElement, focus = false, slide = true) {
+        const was = tabs.findIndex((t) => t.getAttribute("aria-selected") === "true");
+        const to = tabs.indexOf(tab);
+        for (const t of tabs) {
+          const on = t === tab;
+          t.setAttribute("aria-selected", String(on));
+          t.tabIndex = on ? 0 : -1;
+          const panel = document.getElementById(t.getAttribute("aria-controls")!)!;
+          panel.hidden = !on;
+          delete panel.dataset.from;
+          if (on && slide && was !== to) {
+            void panel.offsetWidth; // restart the animation when switching quickly
+            panel.dataset.from = to > was ? "right" : "left";
+          }
+        }
+        list.style.setProperty("--x", `${tab.offsetLeft}px`);
+        list.style.setProperty("--w", `${tab.offsetWidth}px`);
+        if (focus) tab.focus();
+      }
+
+      tabs.forEach((tab, i) => {
+        tab.addEventListener("click", () => choose(tab));
+        tab.addEventListener("keydown", (e) => {
+          const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+          if (!step) return;
+          e.preventDefault();
+          choose(tabs[(i + step + tabs.length) % tabs.length], true);
+        });
+      });
+
+      const ua = navigator.userAgent;
+      const mine = /Windows/.test(ua) ? "windows" : /Linux|X11/.test(ua) && !/Android/.test(ua) ? "linux" : "macos";
+      const start = tabs.find((t) => t.dataset.platform === mine)!;
+      // Place the underline without the glide, then let later choices glide.
+      list.style.setProperty("transition", "none");
+      document.fonts.ready.then(() => {
+        choose(start, false, false);
+        requestAnimationFrame(() => list.style.removeProperty("transition"));
+      });
+
+      // Copy buttons copy the command next to them. The clipboard API only exists on https and
+      // localhost, so plain http (a phone on the local network) falls back to execCommand.
+      async function copy(text: string) {
+        try {
+          await navigator.clipboard.writeText(text);
+          return true;
+        } catch {
+          const area = Object.assign(document.createElement("textarea"), { value: text, readOnly: true });
+          area.style.cssText = "position:fixed;opacity:0;pointer-events:none";
+          document.body.append(area);
+          area.select();
+          const ok = document.execCommand("copy");
+          area.remove();
+          return ok;
+        }
+      }
+      for (const button of document.querySelectorAll<HTMLButtonElement>(".hum-command__copy")) {
+        let timer = 0;
+        button.addEventListener("click", async () => {
+          const pre = button.parentElement!.querySelector("pre")!;
+          const ok = await copy(pre.innerText.trim());
+          if (!ok) {
+            // Nothing could copy: select the command so the visitor can.
+            getSelection()?.selectAllChildren(pre);
+            return;
+          }
+          button.dataset.copied = "";
+          button.querySelector(".copy__status")!.textContent = "Copied";
+          clearTimeout(timer);
+          timer = window.setTimeout(() => {
+            delete button.dataset.copied;
+            button.querySelector(".copy__status")!.textContent = "";
+          }, 1800);
+        });
+      }
+
+      // The stage rises when it comes into view, not on load, which on most screens happens
+      // below the fold where nobody sees it.
+      const stage = document.querySelector<HTMLElement>(".stage")!;
+      const io = new IntersectionObserver((seen) => seen.some((e) => e.isIntersecting) && reveal(), { threshold: 0.3 });
+      // Or already scrolled past it, as after a reload halfway down.
+      const past = () => stage.getBoundingClientRect().bottom < 0 && reveal();
+      function reveal() {
+        stage.dataset.in = "";
+        io.disconnect();
+        removeEventListener("scroll", past);
+      }
+      io.observe(stage);
+      addEventListener("scroll", past, { passive: true });
+    </script>
+  </body>
+</html>
