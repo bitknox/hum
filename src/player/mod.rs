@@ -2,6 +2,7 @@
 //! plays Spotify. The app owns the queue and tells one of them what to play.
 
 mod ahead;
+mod loudness;
 pub mod mpv;
 pub mod soloist;
 

@@ -99,6 +99,8 @@ Also in hum:
   a new one. A playlist that holds the song already is marked.
 - `f` likes the song that's playing on Spotify or YouTube Music itself, so their recommendations
   learn from it. A ♥ shows while it's liked.
+- YouTube Music songs louder than Spotify plays its own are turned down to match, so a queue of
+  both stays at one volume.
 - Titles too long for their column scroll after a pause.
 - Settings turns each of these extras off.
 

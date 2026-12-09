@@ -1,9 +1,11 @@
 //! YouTube Music playback: one idle mpv process driven over its JSON IPC
 //! socket. mpv hands the watch URL to yt-dlp with your cookies, which is
 //! what unlocks Premium's 256k AAC stream. The next song in the queue is
-//! looked up ahead (`ahead.rs`), so it starts without that wait.
+//! looked up ahead (`ahead.rs`), so it starts without that wait. Loud songs are turned down to
+//! sit level with the rest (`loudness.rs`).
 
 use super::ahead::{Ahead, Asking, Ready};
+use super::loudness::Loudness;
 use super::{Events, Kind, PlayerEvent, register_child, unregister_child};
 use crate::config::{self, Config};
 use crate::model::Source;
@@ -13,6 +15,8 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
@@ -23,6 +27,8 @@ enum Cmd {
     Pause(bool),
     Seek(f64),
     Volume(u8),
+    /// mpv's volume-gain in dB, to even out the song's loudness.
+    Gain(f32),
     Format(String),
     Stop,
 }
@@ -30,6 +36,10 @@ enum Cmd {
 pub struct Mpv {
     tx: mpsc::UnboundedSender<Cmd>,
     ahead: Ahead,
+    loudness: Loudness,
+    /// Whether songs are evened out, and the one playing.
+    even: Arc<AtomicBool>,
+    playing: Arc<Mutex<Option<String>>>,
 }
 
 impl Mpv {
@@ -89,11 +99,20 @@ impl Mpv {
             }
             unregister_child(pid);
         });
-        Ok(Self { tx, ahead })
+        let even = Arc::new(AtomicBool::new(cfg.youtube.even_volume));
+        Ok(Self { tx, ahead, loudness: Loudness::new(), even, playing: Arc::default() })
     }
 
     pub fn play(&self, video_id: &str) {
         let url = watch_url(video_id);
+        *self.playing.lock().unwrap() = Some(video_id.to_string());
+        let even = self.even.load(Ordering::Relaxed);
+        let gain = self.loudness.gain(video_id).filter(|_| even);
+        let _ = self.tx.send(Cmd::Gain(gain.unwrap_or(0.0)));
+        if even && gain.is_none() {
+            // Not looked up ahead: the song starts at once and evens out when the figure comes.
+            self.even_out_later(video_id);
+        }
         let _ = self.tx.send(match self.ahead.take(video_id) {
             Some(r) => Cmd::LoadReady(r, url),
             None => Cmd::Load(url),
@@ -103,6 +122,35 @@ impl Mpv {
     /// Looks a song up now, so it starts at once when its turn comes.
     pub fn look_ahead(&self, video_id: &str) {
         self.ahead.look_up(video_id, watch_url(video_id));
+        if self.even.load(Ordering::Relaxed) {
+            self.loudness.look_up(video_id, |_| {});
+        }
+    }
+
+    fn even_out_later(&self, video_id: &str) {
+        let (tx, even, playing, id) = (self.tx.clone(), self.even.clone(), self.playing.clone(), video_id.to_string());
+        self.loudness.look_up(video_id, move |gain| {
+            if even.load(Ordering::Relaxed) && playing.lock().unwrap().as_deref() == Some(id.as_str()) {
+                let _ = tx.send(Cmd::Gain(gain));
+            }
+        });
+    }
+
+    /// Turns evening out on or off, for the song playing too.
+    pub fn set_even(&self, on: bool) {
+        self.even.store(on, Ordering::Relaxed);
+        let playing = self.playing.lock().unwrap().clone();
+        match (on, playing) {
+            (true, Some(id)) => match self.loudness.gain(&id) {
+                Some(g) => {
+                    let _ = self.tx.send(Cmd::Gain(g));
+                }
+                None => self.even_out_later(&id),
+            },
+            _ => {
+                let _ = self.tx.send(Cmd::Gain(0.0));
+            }
+        }
     }
     pub fn pause(&self, paused: bool) {
         let _ = self.tx.send(Cmd::Pause(paused));
@@ -114,6 +162,7 @@ impl Mpv {
         let _ = self.tx.send(Cmd::Volume(v));
     }
     pub fn stop(&self) {
+        *self.playing.lock().unwrap() = None;
         let _ = self.tx.send(Cmd::Stop);
     }
     pub fn set_format(&self, f: &str) {
@@ -215,6 +264,8 @@ async fn run(
                     Cmd::Pause(p) => send(&mut w, json!({ "command": ["set_property", "pause", p] })).await?,
                     Cmd::Seek(s) => send(&mut w, json!({ "command": ["seek", s, "absolute"] })).await?,
                     Cmd::Volume(v) => send(&mut w, json!({ "command": ["set_property", "volume", v] })).await?,
+                    // volume-gain is mpv 0.37 and later; an older mpv answers with an error, and plays on.
+                    Cmd::Gain(g) => send(&mut w, json!({ "command": ["set_property", "volume-gain", g] })).await?,
                     Cmd::Format(f) => send(&mut w, json!({ "command": ["set_property", "ytdl-format", f] })).await?,
                     Cmd::Stop => {
                         active = false;

@@ -35,6 +35,7 @@ pub enum Item {
     Discord,
     Version,
     CheckUpdates,
+    EvenVolume,
 }
 
 pub enum Line {
@@ -49,6 +50,7 @@ pub const LINES: &[Line] = &[
     Line::Item(Item::YouTubeAccount),
     Line::Item(Item::Browser),
     Line::Item(Item::Audio),
+    Line::Item(Item::EvenVolume),
     Line::Gap,
     Line::Header("SPOTIFY", Some(Source::Spotify)),
     Line::Item(Item::UseSpotify),
@@ -142,7 +144,7 @@ fn view(label: &'static str, value: impl Into<String>, tone: Tone) -> View {
 
 fn source_of(item: Item) -> Option<Source> {
     match item {
-        Item::YouTubeAccount | Item::Browser | Item::Audio => Some(Source::YouTube),
+        Item::YouTubeAccount | Item::Browser | Item::Audio | Item::EvenVolume => Some(Source::YouTube),
         Item::SpotifyAccount | Item::Player | Item::ApiKey | Item::DeviceName => Some(Source::Spotify),
         _ => None,
     }
@@ -308,6 +310,7 @@ impl App {
                 None => view("Version", crate::update::VERSION, Tone::Plain),
             },
             Item::CheckUpdates => on_off("Look for new versions", self.cfg.check_updates),
+            Item::EvenVolume => on_off("Even out loudness", self.cfg.youtube.even_volume),
         };
         if source_of(item).is_some_and(|s| !self.source_on(s)) {
             v.tone = Tone::Dim;
@@ -416,6 +419,7 @@ impl App {
             | Item::LyricsMotion
             | Item::Bars
             | Item::CheckUpdates
+            | Item::EvenVolume
             | Item::Discord => self.cycle(item, 1),
             // Says what to run; hum doesn't replace itself.
             Item::Version => {
@@ -519,6 +523,13 @@ impl App {
             Item::Discord if !crate::discord::CLIENT_ID.is_empty() => {
                 self.cfg.discord = !self.cfg.discord;
                 self.persist(&["discord"], self.cfg.discord);
+            }
+            Item::EvenVolume => {
+                self.cfg.youtube.even_volume = !self.cfg.youtube.even_volume;
+                self.persist(&["youtube", "even_volume"], self.cfg.youtube.even_volume);
+                if let Some(m) = &self.mpv {
+                    m.set_even(self.cfg.youtube.even_volume);
+                }
             }
             Item::CheckUpdates => {
                 self.cfg.check_updates = !self.cfg.check_updates;

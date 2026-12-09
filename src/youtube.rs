@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const ORIGIN: &str = "https://music.youtube.com";
 const API: &str = "https://music.youtube.com/youtubei/v1";
 const CLIENT_VERSION: &str = "1.20261201.01.00";
-const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+pub(crate) const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
 
 // Search filters, from ytmusicapi.
 const SEARCH_SONGS: &str = "EgWKAQIIAWoMEA4QChADEAQQCRAF";

@@ -43,6 +43,8 @@ pub struct YouTubeConfig {
     pub ytdl_options: Option<String>,
     /// The browser hum copies your YouTube sign-in from.
     pub browser: Option<String>,
+    /// Turn loud songs down to the level Spotify plays at, so a mixed queue stays at one volume.
+    pub even_volume: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -75,7 +77,14 @@ impl Default for Config {
 
 impl Default for YouTubeConfig {
     fn default() -> Self {
-        Self { enabled: true, cookies: None, format: "141/bestaudio".into(), ytdl_options: None, browser: None }
+        Self {
+            enabled: true,
+            cookies: None,
+            format: "141/bestaudio".into(),
+            ytdl_options: None,
+            browser: None,
+            even_volume: true,
+        }
     }
 }
 
@@ -190,6 +199,7 @@ check_updates = true              # say in Settings when a newer hum is out
 [youtube]
 enabled = true
 # format = "141/bestaudio"        # 141 = 256k AAC, Premium only
+# even_volume = true              # turn loud songs down to Spotify's level
 # ytdl_options = ""               # extra yt-dlp options, comma separated key=value
 
 [spotify]
