@@ -7,6 +7,12 @@ by Cloudflare Pages at https://humtui.dev.
 bun install
 bun run dev        # http://localhost:4321
 bun run build      # into dist/
+```
+
+Cloudflare Pages builds the site from this repository: every push to main deploys humtui.dev,
+and every pull request gets a preview address. To deploy without pushing:
+
+```sh
 bunx wrangler pages deploy dist --project-name hum-tui --branch main --commit-dirty=true
 ```
 
@@ -20,4 +26,4 @@ The now playing window under "Leave it open all day" plays timed lyrics from
 LRCLIB; without the file the window says there are no lyrics.
 
 When a command, an install step or a feature the page shows changes in hum, change the page in
-the same pull request and deploy it after the merge.
+the same pull request. The merge deploys it.
