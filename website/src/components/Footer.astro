@@ -1,0 +1,49 @@
+---
+import Wave from "./Wave.astro";
+import cargo from "../../../Cargo.toml?raw";
+
+interface Props {
+  /** The `? keys` button, for pages with the keys sheet. */
+  keys?: boolean;
+  /** Just the links, for a page that should fit on one screen. */
+  brief?: boolean;
+}
+const { keys = false, brief = false } = Astro.props;
+
+// The newest stable release, which promote.yml moves once a week; Cargo.toml's version when
+// GitHub can't be reached. The page asks again when it loads, since a promotion doesn't rebuild it.
+const version = await fetch("https://api.github.com/repos/bitknox/hum/releases/latest")
+  .then((r) => (r.ok ? r.json() : null))
+  .then((r: { tag_name?: string } | null) => r?.tag_name?.replace(/^v/, ""))
+  .catch(() => undefined)
+  ?? cargo.match(/^version = "(.+)"/m)![1];
+const mark =
+  "M30 40V150M30 118C30 101 42 90 58 90C74 90 86 101 86 118V150M116 90V122C116 139 128 150 144 150C160 150 172 139 172 122M172 90V150M202 150V90M202 116C202 100 211 90 224 90C237 90 246 100 246 116V150M246 116C246 100 255 90 268 90C281 90 290 100 290 116V126C290 146 304 152 314 138C322 127 330 124 338 132C344 138 350 140 356 135C360 131 364 130 368 132";
+---
+<footer class:list={["footer", { "is-brief": brief }]}>
+  <Wave class="divider" played="calc(100% - 104px)" />
+  <div class="row">
+    <a class="hum-header__mark" href="/" aria-label="hum, home"><svg viewBox="20 30 358 132" aria-hidden="true"><path d={mark}></path></svg></a>
+    <nav aria-label="Footer">
+      <a class="version" href={`https://github.com/bitknox/hum/releases/tag/v${version}`}>hum {version}</a>
+      <a href="https://github.com/bitknox/hum">Source</a>
+      <a href="https://github.com/bitknox/hum/issues">Issues</a>
+      <a href="https://github.com/bitknox/hum/blob/main/LICENSE">MIT licence</a>
+      {keys && <button class="keys-hint" type="button" aria-haspopup="dialog"><kbd class="hum-key">?</kbd> keys</button>}
+    </nav>
+  </div>
+  {!brief && <p class="small">hum isn't made by, or connected with, Spotify or Google. It uses APIs that aren't public, so a change on their side can break part of it until hum catches up.</p>}
+</footer>
+
+<script>
+  // The version, in case a release was promoted since the page was built.
+  fetch("https://api.github.com/repos/bitknox/hum/releases/latest")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((r: { tag_name?: string; html_url?: string } | null) => {
+      const link = document.querySelector<HTMLAnchorElement>("a.version");
+      if (!link || !r?.tag_name || !r.html_url) return;
+      link.textContent = `hum ${r.tag_name.replace(/^v/, "")}`;
+      link.href = r.html_url;
+    })
+    .catch(() => {});
+</script>

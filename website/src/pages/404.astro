@@ -3,7 +3,7 @@ import "@fontsource-variable/figtree";
 import "@fontsource-variable/jetbrains-mono";
 import "../styles/site.css";
 import "../styles/components.css";
-import Wave from "../components/Wave.astro";
+import Footer from "../components/Footer.astro";
 
 // Cloudflare Pages answers every unknown path with this page and a 404, so a mistyped
 // `curl -f` fails instead of piping the home page into a shell.
@@ -24,7 +24,7 @@ const mark =
   </head>
   <body>
     <div class="page">
-      <div class="wrap">
+      <div class="wrap is-lost">
         <header class="hum-header">
           <a class="hum-header__mark" href="/" aria-label="hum, home"><svg viewBox="20 30 358 132" aria-hidden="true"><path d={mark} pathLength="1"></path></svg></a>
           <nav aria-label="Main">
@@ -33,13 +33,68 @@ const mark =
           </nav>
         </header>
         <main>
-          <section class="hero">
+          <section class="hero is-lost">
             <h1 class="display">Nothing plays here.</h1>
-            <p class="lead">There's no page at this address. <a href="/">Go to the home page</a>.</p>
-            <Wave class="hero-wave" played="0%" />
+            <!-- hum's own Search tab, searching for the address that led here, and finding what
+                 hum says when a search finds nothing. Its keys work: enter goes home, esc goes back. -->
+            <div class="win lost" aria-label="hum, searching for this page">
+              <div class="win__bar" aria-hidden="true"><i></i><i></i><i></i><span>hum</span></div>
+              <div class="lost__screen">
+                <p class="lost__tabs" aria-hidden="true"><span>Home</span><span>Queue</span><b>Search</b><span>YouTube Music</span><span>Spotify</span><span>Settings</span></p>
+                <div class="lost__side" aria-hidden="true"><b>Nothing playing</b><br /><span>Pick a song, press enter.</span></div>
+                <div class="lost__main">
+                  <p class="lost__query"><b aria-hidden="true">/</b> <span class="lost__typed"></span><i class="lost__cursor" aria-hidden="true"></i></p>
+                  <p class="lost__note">Nothing found.</p>
+                </div>
+                <p class="lost__hints"><b aria-hidden="true">hum</b><span><a href="/"><kbd>enter</kbd> home</a><a href="/" class="lost__back"><kbd>esc</kbd> back</a></span></p>
+              </div>
+            </div>
+            <p><a class="hum-btn" href="/">Go home</a></p>
           </section>
         </main>
+        <Footer brief />
       </div>
     </div>
+    <script>
+      const lost = document.querySelector<HTMLElement>(".lost")!;
+      const typed = lost.querySelector<HTMLElement>(".lost__typed")!;
+      const note = lost.querySelector<HTMLElement>(".lost__note")!;
+      let path = location.pathname;
+      try { path = decodeURIComponent(path); } catch {}
+      path = path.replace(/^\/+|\/+$/g, "") || "?";
+      const query = path.length > 40 ? `${path.slice(0, 39)}…` : path;
+
+      // Typed in, then searched: the answer shows at once, as hum draws it.
+      const found = () => {
+        note.textContent = `Nothing found for “${query}”.`;
+        lost.dataset.state = "found";
+      };
+      if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        typed.textContent = query;
+        found();
+      } else {
+        lost.dataset.state = "typing";
+        let n = 0;
+        const step = () => {
+          typed.textContent = query.slice(0, ++n);
+          if (n < query.length) setTimeout(step, 55 + Math.random() * 45);
+          else setTimeout(found, 380);
+        };
+        setTimeout(step, 500);
+      }
+
+      const back = (e?: Event) => {
+        if (history.length > 1) {
+          e?.preventDefault();
+          history.back();
+        }
+      };
+      lost.querySelector(".lost__back")!.addEventListener("click", back);
+      addEventListener("keydown", (e) => {
+        if (e.metaKey || e.ctrlKey || e.altKey || e.target !== document.body) return;
+        if (e.key === "Enter") location.href = "/";
+        if (e.key === "Escape") history.length > 1 ? history.back() : (location.href = "/");
+      });
+    </script>
   </body>
 </html>
