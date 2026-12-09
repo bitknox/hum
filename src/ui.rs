@@ -1437,7 +1437,13 @@ fn status_line(buf: &mut Buffer, app: &App, r: Rect) {
     } else if app.settings.edit.is_some() {
         &[("enter", "save"), ("esc", "cancel")]
     } else if *key == PageKey::Settings {
-        &[("enter", "change"), ("← →", "tabs"), ("?", "keys")]
+        let items = settings::items();
+        let on_choice = items.get(app.settings.sel).is_some_and(|i| app.arrows_change(*i));
+        if on_choice {
+            &[("← →", "change"), ("?", "keys")]
+        } else {
+            &[("enter", "change"), ("← →", "tabs"), ("?", "keys")]
+        }
     } else if page.is_some_and(|p| p.error.is_some()) {
         &[("R", "retry"), ("← →", "tabs"), ("?", "keys")]
     } else if *key == PageKey::Queue && app.now.context.is_some() {
@@ -1572,7 +1578,7 @@ fn settings_pane(buf: &mut Buffer, app: &mut App, x: u16, y: u16, w: u16, h: u16
                 }
 
                 let hint_x = if hot {
-                    match (v.choice, v.action) {
+                    match (app.arrows_change(*item), v.action) {
                         (true, _) => hints(buf, right - 1, yy, &[("← →", "change")], &t),
                         (false, Some(a)) => hints(buf, right - 1, yy, &[("enter", a)], &t),
                         _ => right,

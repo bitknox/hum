@@ -405,17 +405,32 @@ impl App {
         self.settings_opened();
     }
 
+    /// Whether ← → change this row rather than move between tabs. Not on the rows that turn a
+    /// service on or off: the first of them is where Settings opens, and ← there leaves it.
+    pub(crate) fn arrows_change(&self, item: Item) -> bool {
+        !matches!(item, Item::UseYouTube | Item::UseSpotify) && self.setting_view(item).choice
+    }
+
     /// Keys on the Settings page. Returns false for keys it leaves alone.
     pub(crate) fn settings_key(&mut self, k: KeyEvent) -> bool {
         let all = items();
         let item = all[self.settings.sel.min(all.len() - 1)];
-        let choice = self.setting_view(item).choice;
+        let view = self.setting_view(item);
+        let choice = view.choice;
+        let arrows = self.arrows_change(item);
         match k.code {
             KeyCode::Char('j') | KeyCode::Down => self.settings.sel = (self.settings.sel + 1).min(all.len() - 1),
             KeyCode::Char('k') | KeyCode::Up => self.settings.sel = self.settings.sel.saturating_sub(1),
             KeyCode::Char('g') | KeyCode::Home => self.settings.sel = 0,
             KeyCode::Char('G') | KeyCode::End => self.settings.sel = all.len() - 1,
-            // ← → stay with the tabs everywhere; enter and space change values.
+            // ← → step through a value's choices; an on/off one goes On with → and Off with ←.
+            KeyCode::Right | KeyCode::Left if arrows => {
+                let dir = if k.code == KeyCode::Right { 1 } else { -1 };
+                let on_off = matches!(view.value.as_str(), "On" | "Off");
+                if !(on_off && (view.value == "On") == (dir > 0)) {
+                    self.cycle(item, dir);
+                }
+            }
             KeyCode::Enter => self.activate_setting(item),
             KeyCode::Char(' ') if choice => self.cycle(item, 1),
             _ => return false,
