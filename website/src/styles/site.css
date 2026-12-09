@@ -39,7 +39,8 @@ html { background: var(--ground); }
 /* The header's Install link lands with the systems' tabs a little below the top edge. */
 #install { scroll-margin-top: var(--space-12); }
 html { scrollbar-color: var(--line-strong) var(--ground); }
-body { margin: 0; }
+/* Safari 26 colours its tab bar from the body's background, not the theme-color tag. */
+body { margin: 0; background: var(--ground); }
 .page { -webkit-tap-highlight-color: transparent; overflow-x: clip; background: var(--ground); color: var(--ink); font: 400 17px/27px var(--font-sans); -webkit-font-smoothing: antialiased; }
 .page ::selection { background: var(--select); color: var(--ink); }
 .wrap { max-width: 1120px; margin: 0 auto; padding-inline: max(var(--space-8), env(safe-area-inset-left, 0px)); }
