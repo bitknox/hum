@@ -7,6 +7,13 @@ by Cloudflare Pages at https://humtui.dev.
 bun install
 bun run dev        # http://localhost:4321
 bun run build      # into dist/
+```
+
+Every push to main that touches `website/`, `docs/assets/` or `Cargo.toml` deploys the site
+(`.github/workflows/site.yml`). Run that workflow by hand from the Actions tab to deploy without
+a change, or deploy from here:
+
+```sh
 bunx wrangler pages deploy dist --project-name hum-tui --branch main --commit-dirty=true
 ```
 
@@ -20,4 +27,4 @@ The now playing window under "Leave it open all day" plays timed lyrics from
 LRCLIB; without the file the window says there are no lyrics.
 
 When a command, an install step or a feature the page shows changes in hum, change the page in
-the same pull request and deploy it after the merge.
+the same pull request. The merge deploys it.

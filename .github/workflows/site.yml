@@ -1,0 +1,40 @@
+name: Site
+
+# Deploy humtui.dev when anything the page is built from lands on main: the site itself, the
+# README's screenshots it shows, and Cargo.toml, which gives it hum's version.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "website/**"
+      - "docs/assets/**"
+      - "Cargo.toml"
+      - ".github/workflows/site.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time; a newer push replaces one still waiting.
+concurrency:
+  group: site
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy humtui.dev
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: website
+          command: pages deploy dist --project-name hum-tui --branch main --commit-dirty=true
