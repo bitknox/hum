@@ -147,7 +147,10 @@ body { margin: 0; background: var(--ground); }
 
 .meter pre { font-size: 17px; line-height: 28px; }
 /* A terminal's block cursor, waiting on the next prompt. */
-.meter .cursor { display: inline-block; width: 1ch; height: 1.1em; vertical-align: -0.2em; background: var(--ink); animation: blink 1.06s step-end infinite; }
+.meter .cursor { display: inline-block; width: 1ch; height: 1.1em; vertical-align: -0.2em; background: var(--accent); animation: blink 1.06s step-end infinite; }
+/* A themed prompt: the prompt and cursor in the accent, what you type bright, the answers set back. */
+.hum-command.meter .c { color: var(--accent); }
+.meter .out { color: var(--ink-dim); }
 .meter .cursor--typing { display: none; }
 @keyframes blink { 50% { opacity: 0; } }
 
@@ -249,7 +252,12 @@ body { margin: 0; background: var(--ground); }
   .term__size.on { opacity: 1; transition: opacity 0.05s; }
 }
 
+/* The last word, set large. No wave line above it: the footer's is the one that ends the page. */
 .cli { display: grid; gap: var(--space-8); padding-top: var(--space-24); }
+.cli .meter { max-width: 760px; }
+.cli__text { display: grid; gap: var(--space-4); }
+.cli .title { font-size: 56px; line-height: 60px; }
+.cli .meter pre { font-size: 21px; line-height: 36px; }
 
 .footer { display: grid; gap: var(--space-8); padding-block: var(--space-24) var(--space-12); }
 .footer .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-6); }
@@ -359,6 +367,8 @@ body { margin: 0; background: var(--ground); }
   .np__vol, .np__hints { display: none; }
   .np[data-bars="off"] .np__cover { width: calc(11 * var(--row)); height: calc(11 * var(--row)); }
   .cli { padding-top: var(--space-16); }
+  .cli .title { font-size: 40px; line-height: 44px; }
+  .cli .meter pre { font-size: 14px; line-height: 22px; }
 }
 
 /* ---- Motion as the page moves. ----
