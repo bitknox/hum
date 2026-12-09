@@ -65,10 +65,94 @@ fn tracks(src: Option<Source>) -> Vec<Track> {
                 artist: artist.to_string(),
                 album: album.to_string(),
                 duration_ms: Some(ms),
-                art: None,
+                artist_id: Some(slug(artist)),
+                album_id: Some(slug(album)),
+                ..Default::default()
             }
         })
         .collect()
+}
+
+fn slug(s: &str) -> String {
+    s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// The song menu's playlist picker over the open menu, or typing a new playlist's name.
+fn demo_picker(app: &mut App, naming: Option<&str>) {
+    let list = |title: &str| Collection {
+        source: Source::YouTube,
+        kind: CollectionKind::Playlist,
+        id: slug(title),
+        title: title.into(),
+        subtitle: "Yours".into(),
+        artist: None,
+        art: None,
+        spotify_uri: None,
+        mine: true,
+    };
+    let lists =
+        vec![(list("Rainy days"), false), (list("Iceland"), true), (list("Focus"), false), (list("Running"), false)];
+    if let Some(m) = &mut app.menu {
+        m.picker = Some(crate::app::ListPicker {
+            lists: Some(lists),
+            sel: if naming.is_some() { 0 } else { 1 },
+            naming: naming.map(String::from),
+        });
+    }
+}
+
+/// Sigur Rós's page, as the song menu's "Go to the artist" opens it.
+fn demo_artist(app: &mut App) {
+    use crate::model::{Artist, ArtistPage};
+    let src = Source::YouTube;
+    let name = "Sigur Rós";
+    let album = |title: &str, year: &str| {
+        Row::Collection(Collection {
+            source: src,
+            kind: CollectionKind::Album,
+            id: slug(title),
+            title: title.into(),
+            subtitle: format!("Album • {year}"),
+            artist: None,
+            art: None,
+            spotify_uri: None,
+            mine: false,
+        })
+    };
+    let artist = |n: &str| Row::Artist(Artist { source: src, id: slug(n), name: n.into() });
+    let page = ArtistPage {
+        name: name.into(),
+        songs: tracks(Some(src)).into_iter().filter(|t| t.artist == name).collect(),
+        all_songs: Some(Collection {
+            source: src,
+            kind: CollectionKind::Playlist,
+            id: "sigurrosall".into(),
+            title: format!("{name}: all songs"),
+            subtitle: String::new(),
+            artist: Some(name.into()),
+            art: None,
+            spotify_uri: None,
+            mine: false,
+        }),
+        shelves: vec![
+            (
+                "Albums".into(),
+                vec![
+                    album("Ágætis byrjun", "1999"),
+                    album("( )", "2002"),
+                    album("Takk...", "2005"),
+                    album("Kveikur", "2013"),
+                ],
+            ),
+            ("Fans might also like".into(), vec![artist("Jónsi"), artist("múm"), artist("Amiina"), artist("Hammock")]),
+        ],
+    };
+    let key = PageKey::Artist(src, slug(name));
+    app.demo_page(key.clone(), crate::app::artist_rows(page));
+    if let Some(p) = app.pages.get_mut(&key) {
+        p.title = name.into();
+        p.sel = 1;
+    }
 }
 
 /// A stand-in cover, so the colour picked from it can be checked.
@@ -119,6 +203,16 @@ fn base_app() -> Result<App> {
         app.demo_page(key, rows);
     }
     app.demo_page(PageKey::ForYou(Source::Spotify), made_for_you());
+    let place =
+        |t: &str| Row::Category(crate::model::Category { source: Source::YouTube, id: slug(t), title: t.into() });
+    let mut browse = vec![place("New releases"), place("Charts"), Row::Note(String::new())];
+    browse.push(Row::Header("Moods & moments".into()));
+    browse.extend(["Chill", "Commute", "Energize", "Feel good", "Focus", "Party", "Sleep"].map(place));
+    browse.push(Row::Header("Genres".into()));
+    browse.extend(
+        ["Ambient", "Classical", "Dance & electronic", "Folk & acoustic", "Indie & alternative", "Jazz"].map(place),
+    );
+    app.demo_page(PageKey::Browse(Source::YouTube), browse);
     // Home: a few lists played from lately, then the mixes.
     let lists =
         |rows: Vec<Row>| rows.into_iter().filter_map(|r| if let Row::Collection(c) = r { Some(c) } else { None });
@@ -148,6 +242,7 @@ fn made_for_you() -> Vec<Row> {
             artist: None,
             art: None,
             spotify_uri: None,
+            mine: false,
         })
     };
     vec![
@@ -361,8 +456,16 @@ pub fn run(dir: &Path) -> Result<()> {
     app.help = false;
     app.demo_open(PageKey::Settings, 0);
     shot("settings-120x30", &mut app, 120, 30)?;
+    // The bottom of Settings, with a newer hum out.
+    app.newer = Some("0.3.0".into());
+    app.demo_open(PageKey::Settings, 0);
+    app.settings.sel = crate::settings::items().len() - 1;
+    shot("settings-update-120x30", &mut app, 120, 30)?;
+    app.newer = None;
     app.demo_open(PageKey::ForYou(Source::Spotify), 1);
     shot("foryou-120x30", &mut app, 120, 30)?;
+    app.demo_open(PageKey::Browse(Source::YouTube), 4);
+    shot("browse-120x30", &mut app, 120, 30)?;
     app.demo_open(PageKey::Home, 0);
     shot("home-120x30", &mut app, 120, 30)?;
     shot("home-80x24", &mut app, 80, 24)?;
@@ -375,6 +478,39 @@ pub fn run(dir: &Path) -> Result<()> {
     app.sync_queue_page();
     app.demo_open(PageKey::Queue, 3);
     shot("spotify-queue-120x30", &mut app, 120, 30)?;
+
+    // The song menu on a song, and the artist page it leads to.
+    let mut app = base_app()?;
+    app.demo_open(PageKey::Liked(Source::YouTube), 0);
+    playing(&mut app, 3, PlayState::Playing, 61_000);
+    app.on_key(ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('m')));
+    shot("menu-120x30", &mut app, 120, 30)?;
+    demo_picker(&mut app, None);
+    shot("picker-120x30", &mut app, 120, 30)?;
+    demo_picker(&mut app, Some("Late night"));
+    shot("picker-name-120x30", &mut app, 120, 30)?;
+    app.menu = None;
+    let device = |name: &str, kind: &str, playing: bool| crate::spotify::Device {
+        id: name.into(),
+        name: name.into(),
+        kind: kind.into(),
+        playing,
+    };
+    app.devices = Some(crate::app::DevicePicker {
+        list: Some(vec![
+            device("Pixel 8", "SMARTPHONE", true),
+            device("hum", "SPEAKER", false),
+            device("Kitchen", "SPEAKER", false),
+            device("Living room TV", "TV", false),
+        ]),
+        sel: 1,
+    });
+    shot("devices-120x30", &mut app, 120, 30)?;
+    app.devices = None;
+    demo_artist(&mut app);
+    app.stack.push(PageKey::Artist(Source::YouTube, slug("Sigur Rós")));
+    shot("artist-120x30", &mut app, 120, 30)?;
+    shot("artist-80x24", &mut app, 80, 24)?;
 
     let mut app = base_app()?;
     app.demo_open(PageKey::Liked(Source::YouTube), 0);
@@ -511,10 +647,107 @@ pub fn run_real(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The website's resizable hum: the hero screen at every width from 80 to 150 columns, 32 rows
+/// tall, as JSON. Each row is runs of `[text, colour, flags]`, the colour an index into `pal` and
+/// the flags 1 bold, 2 dim, 4 underlined; `art` is the cover's cell rectangle, when there is one.
+pub fn run_widths(covers: &Path, out: &Path) -> Result<()> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    rt.block_on(fetch_covers(covers))?;
+    let _guard = rt.enter();
+    let mut app = base_app()?;
+    app.queue.replace(tracks(Some(Source::Spotify)), 0);
+    let first = app.queue.tracks.first().map(|t| covers.join(cover_name(&t.artist, &t.album)));
+    if let Some(img) = first.and_then(|p| image::open(p).ok()) {
+        app.art_color = Some(crate::app::cover_color(&img, false));
+    }
+    app.demo_open(PageKey::Liked(Source::Spotify), 6);
+    playing(&mut app, 0, PlayState::Playing, 131_000);
+    app.queue.shuffle = true;
+    let mut pal = Vec::new();
+    let mut frames = Vec::new();
+    // hum's own minimum is 80 columns.
+    for w in 80..=150 {
+        let buf = render(&mut app, w, 32)?;
+        let art = app.art_rect.map(|r| [r.x, r.y, r.width, r.height]);
+        frames.push(serde_json::json!({ "w": w, "rows": runs(&buf, &mut pal), "art": art }));
+    }
+    let json = serde_json::json!({ "pal": pal, "frames": frames });
+    std::fs::write(out, serde_json::to_string(&json)?)?;
+    println!("{} widths in {}", frames.len(), out.display());
+    Ok(())
+}
+
+/// A screen as rows of same-looking runs: `[text, colour index into pal, flags]`.
+fn runs(buf: &Buffer, pal: &mut Vec<String>) -> Vec<Vec<serde_json::Value>> {
+    let mut rows = Vec::new();
+    for y in 0..buf.area.height {
+        let mut row: Vec<(String, usize, u8)> = Vec::new();
+        for x in 0..buf.area.width {
+            let c = &buf[(x, y)];
+            if c.symbol().is_empty() {
+                continue;
+            }
+            let colour = css(c.fg);
+            let i = pal.iter().position(|p| *p == colour).unwrap_or_else(|| {
+                pal.push(colour);
+                pal.len() - 1
+            });
+            let m = c.modifier;
+            let flags = u8::from(m.contains(Modifier::BOLD))
+                | u8::from(m.contains(Modifier::DIM)) << 1
+                | u8::from(m.contains(Modifier::UNDERLINED)) << 2;
+            match row.last_mut() {
+                Some((text, ci, f)) if *ci == i && *f == flags => text.push_str(c.symbol()),
+                _ => row.push((c.symbol().to_string(), i, flags)),
+            }
+        }
+        rows.push(row.into_iter().map(|(t, c, f)| serde_json::json!([t, c, f])).collect());
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ratatui::crossterm::event::{KeyCode, KeyEvent};
+
+    #[test]
+    fn runs_join_cells_that_look_alike() {
+        let mut buf = Buffer::empty(ratatui::layout::Rect::new(0, 0, 6, 1));
+        buf.set_string(0, 0, "ab", ratatui::style::Style::default().fg(Color::Blue));
+        buf.set_string(2, 0, "cd", ratatui::style::Style::default().fg(Color::Blue).add_modifier(Modifier::BOLD));
+        let mut pal = Vec::new();
+        let rows = runs(&buf, &mut pal);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0], serde_json::json!(["ab", 0, 0]));
+        assert_eq!(rows[0][1], serde_json::json!(["cd", 0, 1]));
+        assert_eq!(rows[0][2], serde_json::json!(["  ", 1, 0]));
+        assert_eq!(pal, vec![ANSI[4].to_string(), FG.to_string()]);
+    }
+
+    #[test]
+    fn the_list_count_never_covers_the_list_names() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        app.queue.replace(tracks(Some(Source::Spotify)), 0);
+        app.demo_open(PageKey::Liked(Source::Spotify), 6);
+        let mut shown = 0;
+        for w in 100..=150 {
+            let b = render(&mut app, w, 32).unwrap();
+            let line = (0..b.area.height)
+                .map(|y| (0..w).map(|x| b[(x, y)].symbol()).collect::<String>())
+                .find(|l| l.contains("Liked songs"))
+                .unwrap();
+            if let Some(at) = line.find(" of ") {
+                shown += 1;
+                let start = line[..at].rfind(' ').unwrap();
+                assert!(line[..=start].ends_with("  "), "{w} columns: {line:?}");
+                assert!(line.contains("Browse"), "{w} columns: {line:?}");
+            }
+        }
+        assert!(shown > 0);
+    }
 
     fn press(app: &mut App, code: KeyCode) {
         app.on_key(KeyEvent::from(code));
@@ -588,6 +821,116 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_f_finds_in_the_list_and_esc_goes_back() {
+        use ratatui::crossterm::event::KeyModifiers;
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        for _ in 0..10 {
+            if *app.current_key() == PageKey::Liked(Source::YouTube) {
+                break;
+            }
+            press(&mut app, KeyCode::Tab);
+        }
+        assert_eq!(*app.current_key(), PageKey::Liked(Source::YouTube));
+        let title = |app: &App| match app.page().and_then(|p| p.selected()) {
+            Some(Row::Track(t)) => t.title.clone(),
+            _ => String::new(),
+        };
+        let ctrl = |app: &mut App, c: char| app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+        let typed = |app: &mut App, s: &str| s.chars().for_each(|c| press(app, KeyCode::Char(c)));
+        let screen = |app: &mut App| {
+            let b = render(app, 140, 30).unwrap();
+            (0..b.area.height)
+                .map(|y| (0..b.area.width).map(|x| b[(x, y)].symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        press(&mut app, KeyCode::Down);
+        let was = title(&app);
+
+        ctrl(&mut app, 'f');
+        typed(&mut app, "radiohead");
+        assert_eq!(title(&app), "Pyramid Song", "the first match after where you were");
+        assert!(screen(&mut app).contains("Find radiohead"));
+        press(&mut app, KeyCode::Down);
+        assert_eq!(title(&app), "Nude", "the next one");
+        typed(&mut app, " nude");
+        assert_eq!(title(&app), "Nude", "every word has to match");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.find.is_none());
+        assert_eq!(title(&app), "Nude", "enter keeps the place");
+        assert!(app.menu.is_none() && app.now.state == PlayState::Idle, "and plays nothing yet");
+
+        ctrl(&mut app, 'f');
+        typed(&mut app, "no such song");
+        assert!(screen(&mut app).contains("no match"));
+        assert_eq!(title(&app), "Nude");
+        press(&mut app, KeyCode::Esc);
+        assert!(app.find.is_none());
+        assert_eq!(title(&app), "Nude");
+
+        ctrl(&mut app, 'f');
+        typed(&mut app, "glory");
+        assert_eq!(title(&app), "Glory Box");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(title(&app), "Nude", "esc goes back to where the find started");
+        let _ = was;
+    }
+
+    #[test]
+    fn d_takes_a_second_press_outside_the_queue_and_the_row_goes_once_done() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        for _ in 0..10 {
+            if *app.current_key() == PageKey::Liked(Source::YouTube) {
+                break;
+            }
+            press(&mut app, KeyCode::Tab);
+        }
+        let said = |app: &App| app.status.as_ref().map(|s| s.text.clone()).unwrap_or_default();
+        let first = |app: &App| match app.page().and_then(|p| p.selected()) {
+            Some(Row::Track(t)) => (t.id.clone(), t.title.clone()),
+            _ => Default::default(),
+        };
+        let rows = app.page().unwrap().rows.len();
+        let (id, title) = first(&app);
+        press(&mut app, KeyCode::Char('d'));
+        assert_eq!(said(&app), format!("Press d again to unlike {title}."));
+        assert_eq!(app.page().unwrap().rows.len(), rows, "nothing changes on the first press");
+        // The service said yes: the row goes.
+        app.handle(crate::app::AppMsg::Removed(
+            PageKey::Liked(Source::YouTube),
+            0,
+            id.clone(),
+            Ok(format!("Unliked {title}")),
+        ));
+        assert_eq!(app.page().unwrap().rows.len(), rows - 1);
+        assert_ne!(first(&app).0, id);
+        assert_eq!(said(&app), format!("Unliked {title}"));
+    }
+
+    #[test]
+    fn keys_from_the_config_do_their_action_and_the_old_key_stops() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        app.keys = crate::keys::Keys::new(&std::collections::HashMap::from([("help".into(), "f1".into())]));
+        press(&mut app, KeyCode::Char('?'));
+        assert!(!app.help, "? gave help away");
+        press(&mut app, KeyCode::F(1));
+        assert!(app.help);
+        // Help closes with its own key too.
+        press(&mut app, KeyCode::F(1));
+        assert!(!app.help);
+        // Typing a search takes ? as a letter.
+        press(&mut app, KeyCode::Char('/'));
+        press(&mut app, KeyCode::Char('?'));
+        assert_eq!(app.search.query, "?");
+    }
+
+    #[test]
     fn the_chosen_tab_is_underlined() {
         let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let _g = _rt.enter();
@@ -622,14 +965,14 @@ mod tests {
         // Settings doesn't hold on to the arrows, even on a choice row.
         app.demo_open(PageKey::Settings, 0);
         press(&mut app, KeyCode::Left);
-        assert_eq!(app.stack, vec![PageKey::Albums(Source::Spotify)]);
+        assert_eq!(app.stack, vec![PageKey::Browse(Source::Spotify)], "← from the right lands on the last list");
 
         // From Home, where hum opens, → visits every place in order, and ← at either end stays put.
         app.demo_open(PageKey::Home, 0);
         press(&mut app, KeyCode::Left);
         assert_eq!(app.stack, vec![PageKey::Home]);
         let mut seen = vec![app.stack[0].clone()];
-        for _ in 0..12 {
+        for _ in 0..14 {
             press(&mut app, KeyCode::Right);
             if seen.last() != Some(&app.stack[0]) {
                 seen.push(app.stack[0].clone());
@@ -637,9 +980,282 @@ mod tests {
         }
         assert_eq!(seen.first(), Some(&PageKey::Home));
         assert_eq!(seen.last(), Some(&PageKey::Settings));
-        assert_eq!(seen.len(), 11, "{seen:?}");
+        assert_eq!(seen.len(), 13, "{seen:?}");
         press(&mut app, KeyCode::Right);
         assert_eq!(app.stack, vec![PageKey::Settings]);
+    }
+
+    #[test]
+    fn the_mouse_clicks_what_is_drawn_where_it_is_drawn() {
+        use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        playing(&mut app, 0, PlayState::Paused, 0);
+        app.demo_open(PageKey::Liked(Source::YouTube), 0);
+        let mouse = |app: &mut App, kind, x: u16, y: u16| {
+            app.on_mouse(MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE })
+        };
+        let click = |app: &mut App, (x, y): (u16, u16)| mouse(app, MouseEventKind::Down(MouseButton::Left), x, y);
+        // Where some text was drawn, found the way a person would: by reading the screen.
+        let at = |app: &mut App, needle: &str| {
+            let b = render(app, 120, 30).unwrap();
+            (0..b.area.height)
+                .find_map(|y| {
+                    let line: Vec<&str> = (0..b.area.width).map(|x| b[(x, y)].symbol()).collect();
+                    (0..line.len()).find(|&x| line[x..].concat().starts_with(needle)).map(|x| (x as u16, y))
+                })
+                .unwrap_or_else(|| panic!("{needle} isn't on screen"))
+        };
+
+        // A service's list, then a tab.
+        let p = at(&mut app, "Playlists");
+        click(&mut app, p);
+        assert_eq!(app.stack, vec![PageKey::Playlists(Source::YouTube)]);
+        let p = at(&mut app, "Queue");
+        click(&mut app, p);
+        assert_eq!(app.stack, vec![PageKey::Queue]);
+
+        // One click on a row chooses it; the wheel moves from there.
+        app.demo_open(PageKey::Liked(Source::YouTube), 0);
+        let title = match &app.page().unwrap().rows[2] {
+            Row::Track(t) => t.title.clone(),
+            _ => unreachable!(),
+        };
+        let p = at(&mut app, &title);
+        click(&mut app, p);
+        assert_eq!(app.page().unwrap().sel, 2);
+        mouse(&mut app, MouseEventKind::ScrollDown, p.0, p.1);
+        assert_eq!(app.page().unwrap().sel, 3);
+
+        // The wheel over the volume turns it.
+        let p = at(&mut app, "vol 70");
+        mouse(&mut app, MouseEventKind::ScrollUp, p.0, p.1);
+        assert_eq!(app.volume, 75);
+
+        // The progress bar seeks to where it's clicked: its middle is half the song.
+        let (bar_x, bar_w) = app
+            .hits
+            .borrow()
+            .iter()
+            .find_map(|(_, h)| if let crate::app::Hit::Seek { x, w } = h { Some((*x, *w)) } else { None })
+            .unwrap();
+        let bar_y = app.hits.borrow().iter().find(|(_, h)| matches!(h, crate::app::Hit::Seek { .. })).unwrap().0.y;
+        click(&mut app, (bar_x + bar_w / 2, bar_y));
+        let half = app.current_track().unwrap().duration_ms.unwrap() / 2;
+        assert!(app.position().abs_diff(half) < half / 10, "{} near {half}", app.position());
+
+        // In the song menu, a click on an item chooses it, and one outside closes the menu.
+        press(&mut app, KeyCode::Char('m'));
+        render(&mut app, 120, 30).unwrap();
+        click(&mut app, (0, 0));
+        assert!(app.menu.is_none());
+        press(&mut app, KeyCode::Char('m'));
+        demo_artist(&mut app);
+        let p = at(&mut app, "Go to the artist");
+        click(&mut app, p);
+        assert!(app.menu.is_none());
+        assert!(matches!(app.stack.last(), Some(PageKey::Artist(..))), "{:?}", app.stack);
+
+        // Switched off, the mouse does nothing.
+        app.cfg.mouse = false;
+        let p = at(&mut app, "Home");
+        click(&mut app, p);
+        assert!(matches!(app.stack.last(), Some(PageKey::Artist(..))));
+    }
+
+    #[test]
+    fn search_shows_a_song_on_both_services_once_when_settings_say_so() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        let song = |src: Source, title: &str, secs: u64| Track {
+            source: src,
+            id: format!("{src:?}{title}"),
+            title: title.into(),
+            artist: "Portishead".into(),
+            duration_ms: Some(secs * 1000),
+            ..Default::default()
+        };
+        let album = |src: Source| Collection {
+            source: src,
+            kind: CollectionKind::Album,
+            id: format!("{src:?}dummy"),
+            title: "Dummy".into(),
+            subtitle: String::new(),
+            artist: Some("Portishead".into()),
+            art: None,
+            spotify_uri: None,
+            mine: false,
+        };
+        app.search.seq = 1;
+        let yt = vec![song(Source::YouTube, "Glory Box", 306), song(Source::YouTube, "Roads (Live)", 300)];
+        let sp = vec![song(Source::Spotify, "Glory Box", 305), song(Source::Spotify, "Roads", 302)];
+        app.handle(crate::app::AppMsg::Search(1, Source::YouTube, Ok((yt, vec![album(Source::YouTube)]))));
+        app.handle(crate::app::AppMsg::Search(1, Source::Spotify, Ok((sp, vec![album(Source::Spotify)]))));
+        let shown = |app: &App| -> Vec<(Source, String)> {
+            app.pages[&PageKey::Search]
+                .rows
+                .iter()
+                .filter_map(|r| match r {
+                    Row::Track(t) => Some((t.source, t.title.clone())),
+                    Row::Collection(c) => Some((c.source, c.title.clone())),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(shown(&app).len(), 6, "both services' results, by default");
+        app.cfg.search_prefer = "spotify".into();
+        app.rebuild_search_rows();
+        assert_eq!(
+            shown(&app),
+            vec![
+                (Source::YouTube, "Roads (Live)".into()),
+                (Source::Spotify, "Glory Box".into()),
+                (Source::Spotify, "Roads".into()),
+                (Source::Spotify, "Dummy".into()),
+            ],
+            "the live take is another recording, so it stays"
+        );
+    }
+
+    #[test]
+    fn the_song_menu_goes_to_the_artist_and_esc_comes_back() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        app.demo_open(PageKey::Liked(Source::YouTube), 0);
+        demo_artist(&mut app);
+        press(&mut app, KeyCode::Char('m'));
+        let m = app.menu.as_ref().expect("m opens the menu on a song");
+        assert_eq!(m.track.artist, "Sigur Rós");
+        // Keys go to the menu while it is open: n moves nothing and skips no song.
+        let before = app.queue.current;
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.queue.current, before);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.menu.is_none());
+        let artist = PageKey::Artist(Source::YouTube, slug("Sigur Rós"));
+        assert_eq!(app.stack, vec![PageKey::Liked(Source::YouTube), artist.clone()]);
+        assert_eq!(app.pages[&artist].title, "Sigur Rós");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.stack, vec![PageKey::Liked(Source::YouTube)]);
+
+        // The album opens the same way, from the second entry.
+        press(&mut app, KeyCode::Char('m'));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.current_key(), &PageKey::Collection(Source::YouTube, slug("Ágætis byrjun")));
+    }
+
+    #[test]
+    fn the_playlist_picker_names_a_new_list_and_knows_where_the_song_is() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        app.demo_open(PageKey::Liked(Source::YouTube), 0);
+        press(&mut app, KeyCode::Char('m'));
+        demo_picker(&mut app, None);
+        // Iceland holds the song: choosing it says so and changes nothing.
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.menu.is_none());
+        assert!(app.status.as_ref().unwrap().text.contains("in Iceland already"));
+
+        press(&mut app, KeyCode::Char('m'));
+        demo_picker(&mut app, None);
+        press(&mut app, KeyCode::Char('g'));
+        press(&mut app, KeyCode::Enter);
+        let naming = |app: &App| app.menu.as_ref().and_then(|m| m.picker.as_ref()).and_then(|p| p.naming.clone());
+        assert_eq!(naming(&app), Some(String::new()));
+        // Every letter types, q and m included.
+        for c in "qm 1".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        assert!(!app.quit);
+        assert_eq!(naming(&app).as_deref(), Some("qm 1"));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(naming(&app), None);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.menu.as_ref().is_some_and(|m| m.picker.is_none()));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.menu.is_none());
+    }
+
+    #[test]
+    fn last_times_song_waits_paused_and_seeks_where_it_was() {
+        use crate::player::PlayerEvent;
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        let mut q = crate::queue::Queue::new();
+        q.replace(tracks(Some(Source::YouTube))[..5].to_vec(), 2);
+        app.restore(crate::session::Session { queue: q, pos_ms: 95_000 });
+        assert_eq!(app.now.state, PlayState::Paused);
+        assert_eq!(app.position(), 95_000);
+        // The player, empty, reports nothing useful; the place stays.
+        app.handle(crate::app::AppMsg::Player(PlayerEvent::Paused(Source::YouTube, 0)));
+        assert_eq!(app.position(), 95_000);
+        // , moves the place before anything plays.
+        press(&mut app, KeyCode::Char(','));
+        assert_eq!(app.position(), 90_000);
+        // Play loads the song, and once it plays it seeks there.
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.queue.current, Some(2));
+        app.handle(crate::app::AppMsg::Player(PlayerEvent::Playing(Source::YouTube, 0)));
+        assert!(app.position() >= 90_000);
+    }
+
+    #[test]
+    fn commands_from_outside_answer_with_whats_playing() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        assert_eq!(app.on_control("status")["state"], "stopped");
+        assert!(app.on_control("dance")["error"].as_str().unwrap().contains("dance"));
+        playing(&mut app, 3, PlayState::Paused, 61_000);
+        let v = app.on_control("status");
+        assert_eq!(v["state"], "paused");
+        assert_eq!(v["title"], "Archangel");
+        assert_eq!(v["position_ms"], 61_000);
+        assert_eq!(crate::control::describe(&v), "Paused on Archangel by Burial, 1:01 of 3:58");
+        // Pause on something paused changes nothing.
+        assert_eq!(app.on_control("pause")["state"], "paused");
+    }
+
+    #[test]
+    fn enter_on_a_newer_version_says_how_to_update() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        app.demo_open(PageKey::Settings, 0);
+        app.settings.sel = crate::settings::items().iter().position(|i| *i == crate::settings::Item::Version).unwrap();
+        press(&mut app, KeyCode::Enter);
+        assert!(app.status.is_none(), "nothing to say when this hum is the newest");
+        app.newer = Some("9.0.0".into());
+        press(&mut app, KeyCode::Enter);
+        let said = app.status.as_ref().map(|s| s.text.clone()).unwrap_or_default();
+        assert!(said.contains(crate::update::command()), "{said}");
+    }
+
+    #[test]
+    fn a_radio_from_the_playing_song_queues_behind_it_without_a_restart() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        playing(&mut app, 3, PlayState::Playing, 61_000);
+        let seed = app.queue.current().unwrap().clone();
+        // The service sends the seed back among the songs like it.
+        let mut radio = tracks(Some(Source::YouTube))[10..20].to_vec();
+        radio.insert(0, seed.clone());
+        app.handle(crate::app::AppMsg::Radio(seed.clone(), Ok(radio)));
+        assert_eq!(app.queue.tracks.len(), 11);
+        assert_eq!(app.queue.current, Some(0));
+        assert_eq!(app.queue.tracks[0].id, seed.id);
+        assert_eq!(app.queue.tracks.iter().filter(|t| t.id == seed.id).count(), 1);
+        assert_eq!(app.now.state, PlayState::Playing);
+        // A restart would put it back at 0.
+        assert!(app.position() >= 61_000);
     }
 
     #[test]
@@ -662,6 +1278,7 @@ mod tests {
             artist: None,
             art: None,
             spotify_uri: None,
+            mine: false,
         });
         app.demo_open(PageKey::Playlists(Source::Spotify), 0);
         app.stack.push(PageKey::Collection(Source::Spotify, "chill".into()));

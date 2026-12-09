@@ -33,6 +33,14 @@ pub enum Item {
     LyricsMotion,
     Bars,
     Discord,
+    Version,
+    CheckUpdates,
+    EvenVolume,
+    Mouse,
+    Notify,
+    SearchPrefer,
+    TimedLyrics,
+    ListenBrainz,
 }
 
 pub enum Line {
@@ -47,6 +55,7 @@ pub const LINES: &[Line] = &[
     Line::Item(Item::YouTubeAccount),
     Line::Item(Item::Browser),
     Line::Item(Item::Audio),
+    Line::Item(Item::EvenVolume),
     Line::Gap,
     Line::Header("SPOTIFY", Some(Source::Spotify)),
     Line::Item(Item::UseSpotify),
@@ -60,10 +69,19 @@ pub const LINES: &[Line] = &[
     Line::Item(Item::ScrollText),
     Line::Item(Item::Lyrics),
     Line::Item(Item::LyricsMotion),
+    Line::Item(Item::TimedLyrics),
     Line::Item(Item::Bars),
     Line::Gap,
-    Line::Header("DISCORD", None),
+    Line::Header("SHARING", None),
     Line::Item(Item::Discord),
+    Line::Item(Item::ListenBrainz),
+    Line::Gap,
+    Line::Header("HUM", None),
+    Line::Item(Item::Version),
+    Line::Item(Item::CheckUpdates),
+    Line::Item(Item::Mouse),
+    Line::Item(Item::SearchPrefer),
+    Line::Item(Item::Notify),
 ];
 
 pub fn items() -> Vec<Item> {
@@ -76,6 +94,7 @@ pub enum Job {
     SpotifyLogin,
     SoloistInstall,
     SoloistKey,
+    ListenBrainz,
 }
 
 /// yt-dlp browser names and how hum shows them.
@@ -106,6 +125,8 @@ pub struct Settings {
     pub spotify_name: Option<String>,
     /// The pairing code of a Spotify sign-in in progress.
     pub spotify_code: Option<String>,
+    /// Who ListenBrainz says the token belongs to, once checked.
+    pub listenbrainz_name: Option<String>,
     name_asked: bool,
 }
 
@@ -136,7 +157,7 @@ fn view(label: &'static str, value: impl Into<String>, tone: Tone) -> View {
 
 fn source_of(item: Item) -> Option<Source> {
     match item {
-        Item::YouTubeAccount | Item::Browser | Item::Audio => Some(Source::YouTube),
+        Item::YouTubeAccount | Item::Browser | Item::Audio | Item::EvenVolume => Some(Source::YouTube),
         Item::SpotifyAccount | Item::Player | Item::ApiKey | Item::DeviceName => Some(Source::Spotify),
         _ => None,
     }
@@ -280,6 +301,26 @@ impl App {
                 let label = if self.cfg.lyrics_motion { "On" } else { "Off" };
                 View { choice: true, ..view("Lyrics glide", label.to_string(), Tone::Plain) }
             }
+            Item::TimedLyrics => {
+                let label = if self.cfg.lrclib { "On" } else { "Off" };
+                View { choice: true, ..view("Timed lyrics from LRCLIB", label.to_string(), Tone::Plain) }
+            }
+            Item::SearchPrefer => {
+                let label = match self.cfg.search_prefer.as_str() {
+                    "spotify" => "Spotify's",
+                    "youtube" => "YouTube Music's",
+                    _ => "Show both",
+                };
+                View { choice: true, ..view("Found on both in search", label.to_string(), Tone::Plain) }
+            }
+            Item::Notify => {
+                let label = if self.cfg.notify { "On" } else { "Off" };
+                View { choice: true, ..view("Notify on a new song", label.to_string(), Tone::Plain) }
+            }
+            Item::Mouse => {
+                let label = if self.cfg.mouse { "On" } else { "Off" };
+                View { choice: true, ..view("Mouse", label.to_string(), Tone::Plain) }
+            }
             Item::Bars => {
                 let label = if self.cfg.bars { "On" } else { "Off" };
                 View { choice: true, ..view("Bars under the cover", label.to_string(), Tone::Plain) }
@@ -292,8 +333,31 @@ impl App {
                     (true, Some(Link::Connected)) => ("On", Tone::Ok),
                     (true, _) => ("On · waiting for the Discord app", Tone::Plain),
                 };
-                View { choice: !CLIENT_ID.is_empty(), ..view("Show what's playing", label, tone) }
+                View { choice: !CLIENT_ID.is_empty(), ..view("Discord status", label, tone) }
             }
+            Item::ListenBrainz => {
+                let mut v = match (&self.listenbrainz, &self.settings.listenbrainz_name) {
+                    _ if busy(Job::ListenBrainz) => view("ListenBrainz", "Checking the token", Tone::Busy),
+                    (None, _) => view("ListenBrainz", "Off", Tone::Plain),
+                    (Some(lb), _) if lb.rejected() => {
+                        view("ListenBrainz", "Token turned down. Enter a new one", Tone::Error)
+                    }
+                    (Some(_), Some(name)) => view("ListenBrainz", format!("Sending your listens as {name}"), Tone::Ok),
+                    (Some(_), None) => view("ListenBrainz", "Sending your listens", Tone::Ok),
+                };
+                v.action = Some("enter token");
+                v.secret = true;
+                v
+            }
+            Item::Version => match &self.newer {
+                Some(v) => View {
+                    action: Some("how to update"),
+                    ..view("Version", format!("{} · {v} is out", crate::update::VERSION), Tone::Warn)
+                },
+                None => view("Version", crate::update::VERSION, Tone::Plain),
+            },
+            Item::CheckUpdates => on_off("Look for new versions", self.cfg.check_updates),
+            Item::EvenVolume => on_off("Even out loudness", self.cfg.youtube.even_volume),
         };
         if source_of(item).is_some_and(|s| !self.source_on(s)) {
             v.tone = Tone::Dim;
@@ -401,7 +465,19 @@ impl App {
             | Item::Lyrics
             | Item::LyricsMotion
             | Item::Bars
+            | Item::CheckUpdates
+            | Item::EvenVolume
+            | Item::Mouse
+            | Item::Notify
+            | Item::SearchPrefer
+            | Item::TimedLyrics
             | Item::Discord => self.cycle(item, 1),
+            // Says what to run; hum doesn't replace itself.
+            Item::Version => {
+                if self.newer.is_some() {
+                    self.say(Kind::Info, format!("Run {} to update, then start hum again.", crate::update::command()));
+                }
+            }
             Item::YouTubeAccount => {
                 let (_, key, name) = self.browser();
                 if key == "window" {
@@ -417,6 +493,14 @@ impl App {
             Item::DeviceName => {
                 let cur = self.cfg.spotify.device_name.clone();
                 self.settings.edit = Some((Item::DeviceName, cur));
+            }
+            Item::ListenBrainz => {
+                self.settings.edit = Some((Item::ListenBrainz, String::new()));
+                let stop = if self.listenbrainz.is_some() { " Enter nothing to stop sending." } else { "" };
+                self.say(
+                    Kind::Info,
+                    format!("Paste your token from listenbrainz.org/settings and press enter. It isn't shown.{stop}"),
+                );
             }
             Item::ApiKey => {
                 if self.soloist_state == SoloistState::NotInstalled {
@@ -472,6 +556,16 @@ impl App {
                 }
                 self.say(Kind::Info, "Applies from the next song.");
             }
+            Item::SearchPrefer => {
+                const ORDER: [&str; 3] = ["both", "spotify", "youtube"];
+                let i = ORDER.iter().position(|t| *t == self.cfg.search_prefer).unwrap_or(0) as i32;
+                let next = ORDER[((i + dir).rem_euclid(3)) as usize];
+                self.cfg.search_prefer = next.to_string();
+                self.persist(&["search_prefer"], next);
+                if self.pages.contains_key(&PageKey::Search) {
+                    self.rebuild_search_rows();
+                }
+            }
             Item::Theme => {
                 const ORDER: [&str; 3] = ["auto", "dark", "light"];
                 let i = ORDER.iter().position(|t| *t == self.cfg.theme).unwrap_or(0) as i32;
@@ -495,9 +589,38 @@ impl App {
                 self.persist(&["lyrics_motion"], self.cfg.lyrics_motion);
             }
             Item::Bars => self.toggle_bars(),
+            Item::TimedLyrics => {
+                self.cfg.lrclib = !self.cfg.lrclib;
+                self.persist(&["lrclib"], self.cfg.lrclib);
+            }
+            Item::Notify => {
+                self.cfg.notify = !self.cfg.notify;
+                self.persist(&["notify"], self.cfg.notify);
+            }
+            Item::Mouse => {
+                self.cfg.mouse = !self.cfg.mouse;
+                self.persist(&["mouse"], self.cfg.mouse);
+                crate::ui::mouse(self.cfg.mouse);
+            }
             Item::Discord if !crate::discord::CLIENT_ID.is_empty() => {
                 self.cfg.discord = !self.cfg.discord;
                 self.persist(&["discord"], self.cfg.discord);
+            }
+            Item::EvenVolume => {
+                self.cfg.youtube.even_volume = !self.cfg.youtube.even_volume;
+                self.persist(&["youtube", "even_volume"], self.cfg.youtube.even_volume);
+                if let Some(m) = &self.mpv {
+                    m.set_even(self.cfg.youtube.even_volume);
+                }
+            }
+            Item::CheckUpdates => {
+                self.cfg.check_updates = !self.cfg.check_updates;
+                self.persist(&["check_updates"], self.cfg.check_updates);
+                if self.cfg.check_updates {
+                    self.check_updates();
+                } else {
+                    self.newer = None;
+                }
             }
             _ => {}
         }
@@ -553,6 +676,23 @@ impl App {
                     Ok(String::new())
                 });
             }
+            Item::ListenBrainz if text.is_empty() => {
+                if self.listenbrainz.take().is_some() {
+                    self.settings.listenbrainz_name = None;
+                    match crate::listenbrainz::save_token(None) {
+                        Ok(()) => self.say(Kind::Ok, "Stopped sending listens to ListenBrainz"),
+                        Err(e) => self.say(Kind::Error, first_line(&e)),
+                    }
+                }
+            }
+            Item::ListenBrainz => {
+                let http = self.http.clone();
+                self.run_job(Job::ListenBrainz, async move {
+                    let name = crate::listenbrainz::check(&http, &text).await?;
+                    crate::listenbrainz::save_token(Some(&text))?;
+                    Ok(name)
+                });
+            }
             _ => {}
         }
     }
@@ -596,6 +736,12 @@ impl App {
             (Job::SoloistKey, Ok(_)) => {
                 self.say(Kind::Ok, "Saved the API key");
                 self.restart_soloist();
+            }
+            (Job::ListenBrainz, Ok(name)) => {
+                self.say(Kind::Ok, format!("Sending your listens to ListenBrainz as {name}"));
+                self.settings.listenbrainz_name = Some(name);
+                self.listenbrainz = crate::listenbrainz::load_token()
+                    .map(|t| crate::listenbrainz::ListenBrainz::start(self.http.clone(), t));
             }
             (Job::SpotifyLogin, Err(e)) => {
                 self.settings.spotify_code = None;

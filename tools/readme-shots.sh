@@ -6,6 +6,8 @@
 # hum draws each screen into HTML (`hum __snapshot --real`), headless Chrome
 # takes it at 2x, and cwebp writes docs/assets/readme/<name>.webp. Covers come
 # from Apple's iTunes Search API and are cached in target/readme-shots/covers.
+# It also writes website/public/widths.json, the hero screen at every width, for
+# the website's resizable window.
 # Needs Google Chrome and cwebp (`brew install webp`). macOS paths below.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -24,3 +26,4 @@ while read -r name w h; do
   cwebp -quiet -q 90 -alpha_q 100 "$work/$name.png" -o "$out/$name.webp"
   echo "$out/$name.webp"
 done < "$work/sizes.txt"
+./target/release/hum __snapshot --widths "$work/covers" website/public/widths.json

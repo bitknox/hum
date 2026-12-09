@@ -283,6 +283,83 @@ fn quiet(c: &mut std::process::Command) -> &mut std::process::Command {
     c.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null())
 }
 
+// -------------------------------------------------------- notifications --
+
+/// Shows a notification with the system's own tool, and doesn't wait for it. The words go as
+/// arguments or the environment, never into the script.
+pub fn notify(title: &str, body: &str) {
+    #[cfg(target_os = "macos")]
+    let mut c = {
+        let mut c = std::process::Command::new("osascript");
+        c.args(["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)"])
+            .args(["-e", "end run", title, body]);
+        c
+    };
+    #[cfg(windows)]
+    let mut c = {
+        const TOAST: &str = "$ErrorActionPreference='Stop';\
+            [void][Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime];\
+            $x=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02);\
+            $t=$x.GetElementsByTagName('text');\
+            [void]$t.Item(0).AppendChild($x.CreateTextNode($env:HUM_TITLE));\
+            [void]$t.Item(1).AppendChild($x.CreateTextNode($env:HUM_BODY));\
+            $app='{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe';\
+            [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show([Windows.UI.Notifications.ToastNotification]::new($x))";
+        let mut c = std::process::Command::new("powershell");
+        c.args(["-NoProfile", "-NonInteractive", "-Command", TOAST]).env("HUM_TITLE", title).env("HUM_BODY", body);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut c = {
+        let mut c = std::process::Command::new("notify-send");
+        c.args(["-a", "hum", "--", title, body]);
+        c
+    };
+    quiet(&mut c).stdout(std::process::Stdio::null());
+    std::thread::spawn(move || {
+        let _ = c.status();
+    });
+}
+
+// ------------------------------------------------------------ clipboard --
+
+/// Puts text on the clipboard with the system's own tool. Without one (a Linux box with no
+/// clipboard tool, or over SSH), the terminal is asked to do it, which most terminals do.
+pub fn copy(text: &str) -> Result<()> {
+    use std::io::Write;
+    #[cfg(target_os = "macos")]
+    let tools: &[&[&str]] = &[&["pbcopy"]];
+    #[cfg(windows)]
+    let tools: &[&[&str]] = &[&["clip"]];
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let tools: &[&[&str]] = if std::env::var_os("SSH_CONNECTION").is_some() {
+        &[]
+    } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        &[&["wl-copy"]]
+    } else {
+        &[&["xclip", "-selection", "clipboard"], &["xsel", "--clipboard", "--input"]]
+    };
+    for tool in tools {
+        let child = quiet(std::process::Command::new(tool[0]).args(&tool[1..]))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn();
+        let Ok(mut child) = child else { continue };
+        if let Some(mut input) = child.stdin.take() {
+            let _ = input.write_all(text.as_bytes());
+        }
+        if child.wait().is_ok_and(|s| s.success()) {
+            return Ok(());
+        }
+    }
+    use base64::Engine;
+    let code = base64::engine::general_purpose::STANDARD.encode(text);
+    let mut out = std::io::stdout();
+    write!(out, "\x1b]52;c;{code}\x07")?;
+    out.flush()?;
+    Ok(())
+}
+
 // ------------------------------------------------------------- terminal --
 
 /// Read a line from the terminal without showing it.
@@ -384,6 +461,81 @@ pub async fn ipc_connect(path: &Path) -> std::io::Result<(IpcReader, IpcWriter)>
     let stream = tokio::net::windows::named_pipe::ClientOptions::new().open(path)?;
     let (r, w) = tokio::io::split(stream);
     Ok((Box::new(r), Box::new(w)))
+}
+
+/// Where a running hum takes commands from `hum next` and the like: a socket in hum's data
+/// folder, which only its user can open, or a named pipe on Windows.
+pub fn control_path() -> PathBuf {
+    #[cfg(windows)]
+    return PathBuf::from(format!(r"\\.\pipe\hum-control-{}", std::env::var("USERNAME").unwrap_or_default()));
+    #[cfg(not(windows))]
+    data_dir().join("hum.sock")
+}
+
+/// The commands endpoint, held by one hum at a time.
+pub struct ControlListener {
+    #[cfg(unix)]
+    l: tokio::net::UnixListener,
+    #[cfg(windows)]
+    next: tokio::net::windows::named_pipe::NamedPipeServer,
+}
+
+impl ControlListener {
+    /// Takes the endpoint. Fails when another hum holds it.
+    pub async fn bind() -> std::io::Result<Self> {
+        let path = control_path();
+        #[cfg(unix)]
+        {
+            if ipc_connect(&path).await.is_ok() {
+                return Err(std::io::Error::new(std::io::ErrorKind::AddrInUse, "another hum is running"));
+            }
+            // Left by a hum that didn't close cleanly.
+            let _ = std::fs::remove_file(&path);
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+                make_private_dir(dir);
+            }
+            let l = tokio::net::UnixListener::bind(&path)?;
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+            Ok(Self { l })
+        }
+        #[cfg(windows)]
+        {
+            let next = tokio::net::windows::named_pipe::ServerOptions::new()
+                .first_pipe_instance(true)
+                .reject_remote_clients(true)
+                .create(&path)?;
+            Ok(Self { next })
+        }
+    }
+
+    /// The next command's connection.
+    pub async fn accept(&mut self) -> std::io::Result<(IpcReader, IpcWriter)> {
+        #[cfg(unix)]
+        {
+            let (stream, _) = self.l.accept().await?;
+            let (r, w) = tokio::io::split(stream);
+            Ok((Box::new(r), Box::new(w)))
+        }
+        #[cfg(windows)]
+        {
+            // A pipe instance serves one client; the next waits in a fresh one.
+            self.next.connect().await?;
+            let fresh = tokio::net::windows::named_pipe::ServerOptions::new()
+                .reject_remote_clients(true)
+                .create(control_path())?;
+            let stream = std::mem::replace(&mut self.next, fresh);
+            let (r, w) = tokio::io::split(stream);
+            Ok((Box::new(r), Box::new(w)))
+        }
+    }
+}
+
+/// Lets the next hum take the commands endpoint, once this one is done with it.
+pub fn release_control() {
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(control_path());
 }
 
 /// Where the Discord app may be listening, most likely first: discord-ipc-0

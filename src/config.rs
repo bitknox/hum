@@ -23,9 +23,20 @@ pub struct Config {
     pub bars: bool,
     /// Show what's playing in your Discord status while the Discord app runs.
     pub discord: bool,
+    /// Ask GitHub once a day whether a newer hum is out, and say so in Settings.
+    pub check_updates: bool,
     /// Override a colour role with an ANSI slot (0-255) or "#rrggbb":
     /// accent, live, secondary, chrome, youtube, spotify, ok, warn, error.
     pub colors: std::collections::HashMap<String, toml::Value>,
+    /// Action name to key, such as `next = "ctrl+n"`. See `keys::ACTIONS`.
+    pub keys: std::collections::HashMap<String, String>,
+    /// Click and scroll. Holding shift (option on macOS) still selects text.
+    pub mouse: bool,
+    pub notify: bool,
+    /// A song or album found on both services in a search: "both" shows each, "spotify" or
+    /// "youtube" shows only that service's.
+    pub search_prefer: String,
+    pub lrclib: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -41,6 +52,8 @@ pub struct YouTubeConfig {
     pub ytdl_options: Option<String>,
     /// The browser hum copies your YouTube sign-in from.
     pub browser: Option<String>,
+    /// Turn loud songs down to the level Spotify plays at, so a mixed queue stays at one volume.
+    pub even_volume: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -65,14 +78,27 @@ impl Default for Config {
             lyrics_motion: true,
             bars: true,
             discord: true,
+            check_updates: true,
             colors: Default::default(),
+            keys: Default::default(),
+            mouse: true,
+            notify: false,
+            search_prefer: "both".into(),
+            lrclib: true,
         }
     }
 }
 
 impl Default for YouTubeConfig {
     fn default() -> Self {
-        Self { enabled: true, cookies: None, format: "141/bestaudio".into(), ytdl_options: None, browser: None }
+        Self {
+            enabled: true,
+            cookies: None,
+            format: "141/bestaudio".into(),
+            ytdl_options: None,
+            browser: None,
+            even_volume: true,
+        }
     }
 }
 
@@ -178,14 +204,24 @@ lyrics = true                     # lyrics next to the cover in now playing (v, 
 lyrics_motion = true              # lyrics glide to the next line instead of jumping
 bars = true                       # bars under the cover that move with the sound (b)
 discord = true                    # show what's playing in your Discord status
+check_updates = true              # say in Settings when a newer hum is out
+mouse = true                      # click and scroll; shift-drag still selects text
+notify = false                    # a system notification as each song starts
+search_prefer = "both"            # a song on both services: "both", or only "spotify" or "youtube"
+lrclib = true                     # ask lrclib.net when a song's service has no timed lyrics
 
 # [colors]                        # ANSI slot (0-255) or "#rrggbb" per role
 # accent = 4
 # live = 6
 
+# [keys]                          # an action's key: a letter, "ctrl+x", "alt+x", "space", "f5"
+# next = "ctrl+n"                 # the README lists every action
+# like = "L"
+
 [youtube]
 enabled = true
 # format = "141/bestaudio"        # 141 = 256k AAC, Premium only
+# even_volume = true              # turn loud songs down to Spotify's level
 # ytdl_options = ""               # extra yt-dlp options, comma separated key=value
 
 [spotify]

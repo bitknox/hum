@@ -32,6 +32,8 @@ enum Cmd {
     Prev,
     Shuffle(bool),
     Repeat(Repeat),
+    /// Become the account's playing device, taking over what plays elsewhere.
+    Activate,
 }
 
 pub struct Soloist {
@@ -132,6 +134,9 @@ impl Soloist {
     pub fn repeat(&self, r: Repeat) {
         let _ = self.tx.send(Cmd::Repeat(r));
     }
+    pub fn activate(&self) {
+        let _ = self.tx.send(Cmd::Activate);
+    }
 }
 
 /// A Soloist left behind by a crash holds hum's data folder; stop it.
@@ -211,7 +216,7 @@ fn track_from_item(item: &Value) -> Option<Track> {
         .map(String::from);
     // Only look inside this item, never in sibling data like the queue.
     let duration_ms = find(item, "duration_ms").and_then(Value::as_u64);
-    Some(Track { source: Source::Spotify, id: uri, title, artist, album, duration_ms, art })
+    Some(Track { source: Source::Spotify, id: uri, title, artist, album, duration_ms, art, ..Default::default() })
 }
 
 impl Session {
@@ -406,6 +411,7 @@ impl Session {
             }
             Cmd::Volume(v) => json!({ "type": "command", "command": "set_volume", "volume": v.min(100) }),
             Cmd::Next => cmd("skip_next"),
+            Cmd::Activate => cmd("activate"),
             Cmd::Prev => cmd("skip_prev"),
             Cmd::Shuffle(on) => json!({ "type": "command", "command": "set_shuffle", "enabled": on }),
             Cmd::Repeat(r) => {

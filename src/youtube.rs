@@ -6,7 +6,10 @@
 //! `musicResponsiveListItemRenderer` (song rows) and `musicTwoRowItemRenderer`
 //! (playlist and album tiles).
 
-use crate::model::{Collection, CollectionKind, LyricLine, Lyrics, Source, Track, parse_duration};
+use crate::model::{
+    Artist, ArtistPage, Category, Collection, CollectionKind, LyricLine, Lyrics, Row, SongLinks, Source, Track,
+    parse_duration,
+};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
@@ -16,7 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const ORIGIN: &str = "https://music.youtube.com";
 const API: &str = "https://music.youtube.com/youtubei/v1";
 const CLIENT_VERSION: &str = "1.20261201.01.00";
-const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+pub(crate) const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
 
 // Search filters, from ytmusicapi.
 const SEARCH_SONGS: &str = "EgWKAQIIAWoMEA4QChADEAQQCRAF";
@@ -27,7 +30,34 @@ pub struct YouTube {
     /// The youtube.com cookies, kept current as YouTube Music rotates them.
     cookies: std::sync::Mutex<Vec<(String, String)>>,
     cookies_file: std::path::PathBuf,
-    sapisid: Option<String>,
+    sapisid: std::sync::Mutex<Option<String>>,
+    /// The last renewal from the sign-in window's profile: when, and whether it worked.
+    renewed: tokio::sync::Mutex<Option<(std::time::Instant, bool)>>,
+}
+
+/// YouTube Music turned the sign-in down. hum renews it once and asks again.
+#[derive(Debug)]
+struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// The key hum signs requests with, once the cookies hold a whole session. Without the
+/// first-party session cookies YouTube Music answers as if signed out (empty library, no error),
+/// so they count as signed out.
+fn session_key(cookies: &[(String, String)]) -> Option<String> {
+    let has = |n: &str| cookies.iter().any(|(k, _)| k == n);
+    cookies
+        .iter()
+        .find(|(k, _)| k == "SAPISID")
+        .or_else(|| cookies.iter().find(|(k, _)| k == "__Secure-3PAPISID"))
+        .map(|(_, v)| v.clone())
+        .filter(|_| has("SAPISID") && (has("SID") || has("__Secure-1PSID")))
 }
 
 impl YouTube {
@@ -38,21 +68,49 @@ impl YouTube {
         if cookies.is_empty() {
             bail!("no youtube.com cookies in {}", cookies_file.display());
         }
-        let sapisid = cookies
-            .iter()
-            .find(|(k, _)| k == "SAPISID")
-            .or_else(|| cookies.iter().find(|(k, _)| k == "__Secure-3PAPISID"))
-            .map(|(_, v)| v.clone());
-        // Without the first-party session cookies YouTube Music answers as if
-        // signed out (empty library, no error), so they count as signed out.
-        let has = |n: &str| cookies.iter().any(|(k, _)| k == n);
-        let sapisid = sapisid.filter(|_| has("SAPISID") && (has("SID") || has("__Secure-1PSID")));
+        let sapisid = session_key(&cookies);
         Ok(Self {
             http: reqwest::Client::new(),
             cookies: std::sync::Mutex::new(cookies),
             cookies_file: cookies_file.to_path_buf(),
-            sapisid,
+            sapisid: std::sync::Mutex::new(sapisid),
+            renewed: tokio::sync::Mutex::new(None),
         })
+    }
+
+    /// Google ends a session after a few hours unless a browser renews it. When the sign-in came
+    /// from hum's sign-in window, that window's profile renews it, headless (see signin.rs), and
+    /// the fresh cookies go to memory and to the file mpv and yt-dlp read. At most one renewal a
+    /// minute, however many requests ask at once. True when the cookies are fresh.
+    pub async fn renew(&self) -> bool {
+        let from_window = crate::config::Config::load()
+            .map(|c| c.youtube.browser.as_deref().is_none_or(|b| b == "window"))
+            .unwrap_or(false);
+        if cfg!(test) || !from_window {
+            return false;
+        }
+        let asked = std::time::Instant::now();
+        let mut last = self.renewed.lock().await;
+        if let Some((at, ok)) = *last
+            && asked.duration_since(at) < std::time::Duration::from_secs(60)
+        {
+            return ok;
+        }
+        let ok = match crate::signin::refresh().await {
+            Ok(text) => {
+                let cookies = parse_netscape_cookies(&text);
+                let key = session_key(&cookies);
+                let ok = key.is_some() && crate::config::write_private(&self.cookies_file, text.as_bytes()).is_ok();
+                if ok {
+                    *self.cookies.lock().unwrap() = cookies;
+                    *self.sapisid.lock().unwrap() = key;
+                }
+                ok
+            }
+            Err(_) => false,
+        };
+        *last = Some((std::time::Instant::now(), ok));
+        ok
     }
 
     fn cookie_header(&self) -> String {
@@ -93,7 +151,7 @@ impl YouTube {
     }
 
     pub fn is_signed_in(&self) -> bool {
-        self.sapisid.is_some()
+        self.sapisid.lock().unwrap().is_some()
     }
 
     async fn post(&self, endpoint: &str, body: Value, query: &[(&str, &str)]) -> Result<Value> {
@@ -101,7 +159,16 @@ impl YouTube {
     }
 
     /// `account`: the answer only means something signed in, so a signed-out answer is an error.
-    async fn post_as(&self, endpoint: &str, mut body: Value, query: &[(&str, &str)], account: bool) -> Result<Value> {
+    /// A turned-down sign-in is renewed once and the request asked again.
+    async fn post_as(&self, endpoint: &str, body: Value, query: &[(&str, &str)], account: bool) -> Result<Value> {
+        match self.send(endpoint, body.clone(), query, account).await {
+            Err(e) if e.is::<Refused>() && self.renew().await => self.send(endpoint, body, query, account).await,
+            Err(e) if e.is::<Refused>() => Err(anyhow!("{e} Run `hum login youtube` again.")),
+            r => r,
+        }
+    }
+
+    async fn send(&self, endpoint: &str, mut body: Value, query: &[(&str, &str)], account: bool) -> Result<Value> {
         body["context"] = json!({
             "client": { "clientName": "WEB_REMIX", "clientVersion": CLIENT_VERSION, "hl": "en" },
             "user": {}
@@ -118,7 +185,8 @@ impl YouTube {
             .header("X-Goog-AuthUser", "0")
             .header("Cookie", self.cookie_header())
             .json(&body);
-        if let Some(sapisid) = &self.sapisid {
+        let key = self.sapisid.lock().unwrap().clone();
+        if let Some(sapisid) = &key {
             req = req.header("Authorization", sapisid_hash(sapisid));
         }
         let resp = req.send().await?;
@@ -127,15 +195,15 @@ impl YouTube {
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
             if status.as_u16() == 401 || status.as_u16() == 403 {
-                bail!("YouTube Music rejected the cookies ({status}). Run `hum login youtube` again.");
+                return Err(Refused(format!("YouTube Music rejected the cookies ({status}).")).into());
             }
             bail!("YouTube Music {endpoint}: {status} {}", text.chars().take(200).collect::<String>());
         }
         let v: Value = resp.json().await?;
         // An expired sign-in gets no error: YouTube Music answers as if signed out, with an empty
         // library. Its tracking params still say so.
-        if account && self.sapisid.is_some() && answered_signed_out(&v) {
-            bail!("YouTube Music no longer accepts the sign-in. Run `hum login youtube` again.");
+        if account && key.is_some() && answered_signed_out(&v) {
+            return Err(Refused("YouTube Music no longer accepts the sign-in.".into()).into());
         }
         Ok(v)
     }
@@ -200,6 +268,205 @@ impl YouTube {
         Ok(())
     }
 
+    /// An artist's page. Asked signed out: it is the same for everyone.
+    pub async fn artist(&self, id: &str) -> Result<ArtistPage> {
+        let v = self.post_as("browse", json!({ "browseId": id }), &[], false).await?;
+        let page = parse_artist_page(&v);
+        if page.name.is_empty() {
+            bail!("YouTube Music didn't send this artist's page");
+        }
+        Ok(page)
+    }
+
+    /// The account's own playlists, the ones a song can be added to, each with whether it holds
+    /// the song already. The same list YouTube Music's "Save to playlist" shows.
+    pub async fn own_playlists(&self, video_id: &str) -> Result<Vec<(Collection, bool)>> {
+        err_if_signed_out(self)?;
+        let body = json!({ "videoIds": [video_id], "excludeWatchLater": true });
+        let v = self.post("playlist/get_add_to_playlist", body, &[]).await?;
+        Ok(parse_add_to_playlist(&v))
+    }
+
+    /// Adds the song to the end of one of the account's playlists.
+    pub async fn add_to_playlist(&self, list_id: &str, video_id: &str) -> Result<()> {
+        err_if_signed_out(self)?;
+        let body = json!({
+            "playlistId": list_id.strip_prefix("VL").unwrap_or(list_id),
+            "actions": [{ "action": "ACTION_ADD_VIDEO", "addedVideoId": video_id }],
+        });
+        let v = self.post("browse/edit_playlist", body, &[]).await?;
+        match v.get("status").and_then(Value::as_str) {
+            Some("STATUS_SUCCEEDED") => Ok(()),
+            _ => bail!("YouTube Music didn't add the song"),
+        }
+    }
+
+    /// Adds songs to the end of one of the account's playlists, in one go.
+    pub async fn add_many(&self, list_id: &str, video_ids: &[String]) -> Result<()> {
+        err_if_signed_out(self)?;
+        for chunk in video_ids.chunks(100) {
+            let actions: Vec<Value> =
+                chunk.iter().map(|id| json!({ "action": "ACTION_ADD_VIDEO", "addedVideoId": id })).collect();
+            let body = json!({ "playlistId": list_id.strip_prefix("VL").unwrap_or(list_id), "actions": actions });
+            let v = self.post("browse/edit_playlist", body, &[]).await?;
+            if v.get("status").and_then(Value::as_str) != Some("STATUS_SUCCEEDED") {
+                bail!("YouTube Music didn't add the songs");
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the account subscribes to this artist.
+    pub async fn follows(&self, channel: &str) -> Result<bool> {
+        err_if_signed_out(self)?;
+        let page = self.post("browse", json!({ "browseId": channel }), &[]).await?;
+        Ok(follow_button(&page).is_some_and(|b| b["subscribed"].as_bool() == Some(true)))
+    }
+
+    /// Subscribes to the artist, or stops, sending what the page's own button sends.
+    pub async fn set_following(&self, channel: &str, on: bool) -> Result<()> {
+        err_if_signed_out(self)?;
+        let page = self.post("browse", json!({ "browseId": channel }), &[]).await?;
+        let button = follow_button(&page).context("YouTube Music shows no follow button for this artist")?;
+        let mut found = Vec::new();
+        walk(button, if on { "subscribeEndpoint" } else { "unsubscribeEndpoint" }, &mut found);
+        let body = found.first().context("YouTube Music's follow button had nothing to send")?;
+        let endpoint = if on { "subscription/subscribe" } else { "subscription/unsubscribe" };
+        self.post(endpoint, (*body).clone(), &[]).await?;
+        Ok(())
+    }
+
+    /// Saves an album or someone else's playlist to the library, or takes it out, as the
+    /// library button on its page does.
+    pub async fn set_saved(&self, c: &Collection, on: bool) -> Result<()> {
+        err_if_signed_out(self)?;
+        let id = match c.kind {
+            CollectionKind::Album => self.album_playlist(&c.id).await?,
+            CollectionKind::Playlist => c.id.strip_prefix("VL").unwrap_or(&c.id).to_string(),
+        };
+        let endpoint = if on { "like/like" } else { "like/removelike" };
+        self.post(endpoint, json!({ "target": { "playlistId": id } }), &[]).await?;
+        Ok(())
+    }
+
+    /// An album's playlist id (OLAK5uy_…), which its songs play from. The page links other
+    /// versions too, so it's the one most of its links name.
+    async fn album_playlist(&self, browse_id: &str) -> Result<String> {
+        let v = self.post_as("browse", json!({ "browseId": browse_id }), &[], false).await?;
+        let mut found = Vec::new();
+        walk(&v, "playlistId", &mut found);
+        let mut count: std::collections::HashMap<&str, usize> = Default::default();
+        for id in found.iter().filter_map(|v| v.as_str()).filter(|id| id.starts_with("OLAK5uy_")) {
+            *count.entry(id).or_default() += 1;
+        }
+        let id = count.into_iter().max_by_key(|(_, n)| *n).map(|(id, _)| id.to_string());
+        id.context("YouTube Music didn't say which playlist this album plays from")
+    }
+
+    /// Browse: new releases and the charts, then the moods and genres.
+    pub async fn browse(&self) -> Result<Vec<Row>> {
+        let moods = self.post_as("browse", json!({ "browseId": "FEmusic_moods_and_genres" }), &[], false).await?;
+        let place = |id: &str, title: &str| {
+            Row::Category(Category { source: Source::YouTube, id: id.into(), title: title.into() })
+        };
+        let mut rows = vec![place("FEmusic_new_releases", "New releases"), place("FEmusic_charts", "Charts")];
+        let rest = categories_of(&moods);
+        if !rest.is_empty() {
+            rows.push(Row::Note(String::new()));
+        }
+        rows.extend(rest);
+        Ok(rows)
+    }
+
+    /// A Browse place's shelves.
+    pub async fn category(&self, id: &str) -> Result<Vec<(String, Vec<Row>)>> {
+        let body = match id.split_once('|') {
+            Some((id, params)) => json!({ "browseId": id, "params": params }),
+            None => json!({ "browseId": id }),
+        };
+        Ok(shelves_of(&self.post_as("browse", body, &[], false).await?))
+    }
+
+    /// Takes the `nth` (from 0) appearance of a song out of a playlist.
+    pub async fn remove_from_playlist(&self, list_id: &str, video_id: &str, nth: usize) -> Result<()> {
+        err_if_signed_out(self)?;
+        let plain = list_id.strip_prefix("VL").unwrap_or(list_id);
+        // A song is taken out by its place in the playlist, which only the playlist's page has.
+        let pages = self.browse_all(&format!("VL{plain}"), 100).await?;
+        let mut items = Vec::new();
+        for p in &pages {
+            walk(p, "playlistItemData", &mut items);
+        }
+        let set = items
+            .iter()
+            .filter(|d| d["videoId"] == video_id)
+            .nth(nth)
+            .and_then(|d| d["playlistSetVideoId"].as_str())
+            .context("the song isn't in the playlist any more")?;
+        let body = json!({
+            "playlistId": plain,
+            "actions": [{ "action": "ACTION_REMOVE_VIDEO", "setVideoId": set, "removedVideoId": video_id }],
+        });
+        let v = self.post("browse/edit_playlist", body, &[]).await?;
+        match v.get("status").and_then(Value::as_str) {
+            Some("STATUS_SUCCEEDED") => Ok(()),
+            _ => bail!("YouTube Music didn't take the song out"),
+        }
+    }
+
+    pub async fn delete_playlist(&self, list_id: &str) -> Result<()> {
+        err_if_signed_out(self)?;
+        let plain = list_id.strip_prefix("VL").unwrap_or(list_id);
+        self.post("playlist/delete", json!({ "playlistId": plain }), &[]).await?;
+        Ok(())
+    }
+
+    /// A new private playlist holding the song.
+    pub async fn new_playlist(&self, name: &str, video_id: &str) -> Result<Collection> {
+        err_if_signed_out(self)?;
+        let body = json!({ "title": name, "description": "", "privacyStatus": "PRIVATE", "videoIds": [video_id] });
+        let v = self.post("playlist/create", body, &[]).await?;
+        let id = v.get("playlistId").and_then(Value::as_str).context("YouTube Music didn't make the playlist")?;
+        Ok(own_playlist(&format!("VL{id}"), name))
+    }
+
+    /// Songs like this one: YouTube Music's radio from a song, made for the account when it is
+    /// signed in.
+    pub async fn radio(&self, video_id: &str) -> Result<Vec<Track>> {
+        let body = json!({ "videoId": video_id, "playlistId": format!("RDAMVM{video_id}"), "isAudioOnly": true });
+        let v = match self.post("next", body.clone(), &[]).await {
+            Ok(v) => v,
+            Err(_) => self.post_as("next", body, &[], false).await?,
+        };
+        let mut found = Vec::new();
+        walk(&v, "playlistPanelVideoRenderer", &mut found);
+        let mut seen = std::collections::HashSet::new();
+        Ok(found.into_iter().filter_map(parse_panel_video).filter(|t| seen.insert(t.id.clone())).collect())
+    }
+
+    /// Where the song's artist and album are, for a song whose list didn't say.
+    pub async fn links(&self, video_id: &str) -> Result<SongLinks> {
+        let next = self.post_as("next", json!({ "videoId": video_id }), &[], false).await?;
+        let mut found = Vec::new();
+        walk(&next, "playlistPanelVideoRenderer", &mut found);
+        let t = found
+            .into_iter()
+            .filter_map(parse_panel_video)
+            .find(|t| t.id == video_id)
+            .context("YouTube Music didn't say who made this song")?;
+        Ok(SongLinks::of(&t))
+    }
+
+    /// One raw answer, asked signed in, for `hum __ytraw --signed-in`.
+    pub async fn raw_signed_in(&self, endpoint: &str, body: Value) -> Result<Value> {
+        self.post(endpoint, body, &[]).await
+    }
+
+    /// One raw answer, asked signed out, for `hum __ytraw`.
+    pub async fn raw(&self, endpoint: &str, body: Value) -> Result<Value> {
+        self.post_as(endpoint, body, &[], false).await
+    }
+
     /// One raw browse response, for `hum __yt`.
     pub async fn raw_browse(&self, browse_id: &str) -> Result<Value> {
         self.post("browse", json!({ "browseId": browse_id }), &[]).await
@@ -232,6 +499,9 @@ impl YouTube {
             for t in &mut tracks {
                 if t.album.is_empty() {
                     t.album = p.title.clone();
+                }
+                if t.album_id.is_none() {
+                    t.album_id = Some(p.id.clone());
                 }
                 if t.artist.is_empty() {
                     t.artist = p.artist.clone().unwrap_or_default();
@@ -366,6 +636,15 @@ fn find_continuation(v: &Value) -> Option<Continuation> {
                 if k == "musicResponsiveListItemRenderer" || k == "musicTwoRowItemRenderer" {
                     continue;
                 }
+                // The section list's own link leads to the next section, such as the songs
+                // YouTube Music suggests under your playlist, not to more of this list.
+                if k == "sectionListRenderer" {
+                    let inner = child.as_object().into_iter().flatten().filter(|(k, _)| *k != "continuations");
+                    if let Some(c) = inner.into_iter().find_map(|(_, v)| find_continuation(v)) {
+                        return Some(c);
+                    }
+                    continue;
+                }
                 if k == "continuationCommand"
                     && let Some(t) = child.get("token").and_then(Value::as_str)
                 {
@@ -385,6 +664,14 @@ fn find_continuation(v: &Value) -> Option<Continuation> {
         Value::Array(a) => a.iter().find_map(find_continuation),
         _ => None,
     }
+}
+
+/// The follow button in an artist page's header. The page shows other artists' buttons too, and
+/// the header's can follow a channel other than the page's id.
+fn follow_button(page: &Value) -> Option<&Value> {
+    let mut found = Vec::new();
+    walk(page.get("header")?, "subscribeButtonRenderer", &mut found);
+    found.first().copied()
 }
 
 fn walk<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
@@ -476,6 +763,7 @@ fn parse_track_row(r: &Value) -> Option<Track> {
 
     let mut artists = Vec::new();
     let mut album = String::new();
+    let (mut artist_id, mut album_id) = (None, None);
     let mut duration = None;
     let mut loose_text = Vec::new();
     for col in cols.iter().skip(1) {
@@ -485,8 +773,14 @@ fn parse_track_row(r: &Value) -> Option<Track> {
                 continue;
             }
             match run.pointer("/navigationEndpoint/browseEndpoint/browseId").and_then(Value::as_str) {
-                Some(id) if id.starts_with("MPRE") => album = text.to_string(),
+                Some(id) if id.starts_with("MPRE") => {
+                    album = text.to_string();
+                    album_id = Some(id.to_string());
+                }
                 Some(id) if id.starts_with("UC") || id.starts_with("FEmusic_library_privately") => {
+                    if id.starts_with("UC") && artist_id.is_none() {
+                        artist_id = Some(id.to_string());
+                    }
                     artists.push(text.to_string())
                 }
                 _ => {
@@ -518,7 +812,172 @@ fn parse_track_row(r: &Value) -> Option<Track> {
         album,
         duration_ms: duration,
         art: thumbnail(r.get("thumbnail").unwrap_or(&Value::Null)),
+        artist_id,
+        album_id,
     })
+}
+
+fn own_playlist(id: &str, title: &str) -> Collection {
+    Collection {
+        source: Source::YouTube,
+        kind: CollectionKind::Playlist,
+        id: id.to_string(),
+        title: title.to_string(),
+        subtitle: "Yours".into(),
+        artist: None,
+        art: None,
+        spotify_uri: None,
+        mine: true,
+    }
+}
+
+/// The playlists in "Save to playlist", by browse id (`VL…`), with whether each holds the song.
+fn parse_add_to_playlist(v: &Value) -> Vec<(Collection, bool)> {
+    let mut found = Vec::new();
+    walk(v, "playlistAddToOptionRenderer", &mut found);
+    found
+        .into_iter()
+        .filter_map(|r| {
+            let id = r.get("playlistId")?.as_str()?;
+            let title = text_of(r.get("title")?);
+            let has = r.get("containsSelectedVideos").and_then(Value::as_str) == Some("ALL");
+            Some((own_playlist(&format!("VL{id}"), &title), has))
+        })
+        .collect()
+}
+
+/// A song in a watch queue (`next`): a radio, or the song itself.
+fn parse_panel_video(v: &Value) -> Option<Track> {
+    let id = v.get("videoId")?.as_str()?.to_string();
+    let title = text_of(v.get("title")?);
+    let byline = runs(v.get("longBylineText").unwrap_or(&Value::Null));
+    let (mut artists, mut album) = (Vec::new(), String::new());
+    let (mut artist_id, mut album_id) = (None, None);
+    for run in &byline {
+        let text = run.get("text").and_then(Value::as_str).unwrap_or("");
+        match run.pointer("/navigationEndpoint/browseEndpoint/browseId").and_then(Value::as_str) {
+            Some(b) if b.starts_with("UC") => {
+                artist_id.get_or_insert_with(|| b.to_string());
+                artists.push(text.to_string());
+            }
+            Some(b) if b.starts_with("MPRE") => {
+                album = text.to_string();
+                album_id = Some(b.to_string());
+            }
+            _ => {}
+        }
+    }
+    if artists.is_empty() {
+        // Unlinked artists come as the first plain run.
+        artists.extend(byline.first().and_then(|r| r.get("text")?.as_str()).map(String::from));
+    }
+    Some(Track {
+        source: Source::YouTube,
+        id,
+        title,
+        artist: artists.join(", "),
+        album,
+        duration_ms: parse_duration(&text_of(v.get("lengthText").unwrap_or(&Value::Null))),
+        art: thumbnail(v.get("thumbnail").unwrap_or(&Value::Null)),
+        artist_id,
+        album_id,
+    })
+}
+
+/// An artist's page: the songs shelf, then each carousel of albums, playlists or artists.
+/// Carousels of videos are left out.
+fn parse_artist_page(v: &Value) -> ArtistPage {
+    // The header's one renderer (immersive, visual or plain) holds the name as its own title.
+    let name = v
+        .get("header")
+        .and_then(Value::as_object)
+        .and_then(|h| h.values().find_map(|r| r.get("title")))
+        .map(text_of)
+        .unwrap_or_default();
+    let mut page = ArtistPage { name, ..Default::default() };
+    let mut shelves = Vec::new();
+    walk(v.get("contents").unwrap_or(&Value::Null), "musicShelfRenderer", &mut shelves);
+    if let Some(shelf) = shelves.first() {
+        page.songs = collect_tracks(std::slice::from_ref(*shelf));
+        let all = shelf.pointer("/bottomEndpoint/browseEndpoint/browseId").and_then(Value::as_str);
+        page.all_songs = all.filter(|id| id.starts_with("VL")).map(|id| Collection {
+            source: Source::YouTube,
+            kind: CollectionKind::Playlist,
+            id: id.to_string(),
+            title: format!("{}: all songs", page.name),
+            subtitle: String::new(),
+            artist: Some(page.name.clone()),
+            art: None,
+            spotify_uri: None,
+            mine: false,
+        });
+    }
+    page.shelves = shelves_of(v);
+    page
+}
+
+/// A page's shelves of records, playlists and artists, each under its title.
+fn shelves_of(v: &Value) -> Vec<(String, Vec<Row>)> {
+    let contents = v.get("contents").unwrap_or(&Value::Null);
+    let mut out = Vec::new();
+    for (kind, header) in [
+        ("musicCarouselShelfRenderer", "/header/musicCarouselShelfBasicHeaderRenderer/title"),
+        ("gridRenderer", "/header/gridHeaderRenderer/title"),
+    ] {
+        let mut shelves = Vec::new();
+        walk(contents, kind, &mut shelves);
+        for c in shelves {
+            let title = c.pointer(header).map(text_of).unwrap_or_default();
+            let mut tiles = Vec::new();
+            walk(c.get("contents").or(c.get("items")).unwrap_or(&Value::Null), "musicTwoRowItemRenderer", &mut tiles);
+            let rows: Vec<Row> = tiles
+                .into_iter()
+                .filter_map(|t| match browse_id(t) {
+                    Some(id) if id.starts_with("UC") => Some(Row::Artist(Artist {
+                        source: Source::YouTube,
+                        id: id.to_string(),
+                        name: text_of(t.get("title")?),
+                    })),
+                    _ => parse_tile(t).map(Row::Collection),
+                })
+                .collect();
+            if !title.is_empty() && !rows.is_empty() {
+                out.push((title, rows));
+            }
+        }
+    }
+    out
+}
+
+/// Explore's moods and genres, each as a place to open.
+fn categories_of(v: &Value) -> Vec<Row> {
+    let mut grids = Vec::new();
+    walk(v.get("contents").unwrap_or(&Value::Null), "gridRenderer", &mut grids);
+    let mut rows = Vec::new();
+    for g in grids {
+        let title = g.pointer("/header/gridHeaderRenderer/title").map(text_of).unwrap_or_default();
+        let mut buttons = Vec::new();
+        walk(g.get("items").unwrap_or(&Value::Null), "musicNavigationButtonRenderer", &mut buttons);
+        let found: Vec<Row> = buttons
+            .into_iter()
+            .filter_map(|b| {
+                let at = b.pointer("/clickCommand/browseEndpoint")?;
+                let id = at.get("browseId")?.as_str()?;
+                let id = match at.get("params").and_then(Value::as_str) {
+                    Some(p) => format!("{id}|{p}"),
+                    None => id.to_string(),
+                };
+                Some(Row::Category(Category { source: Source::YouTube, id, title: text_of(b.get("buttonText")?) }))
+            })
+            .collect();
+        if !found.is_empty() {
+            if !title.is_empty() {
+                rows.push(Row::Header(title));
+            }
+            rows.extend(found);
+        }
+    }
+    rows
 }
 
 fn collect_collections(pages: &[Value]) -> Vec<Collection> {
@@ -574,7 +1033,15 @@ fn parse_tile(t: &Value) -> Option<Collection> {
         artist: artists_from_runs(&sub_runs),
         art: thumbnail(t.get("thumbnailRenderer").unwrap_or(&Value::Null)),
         spotify_uri: None,
+        mine: editable(t),
     })
+}
+
+/// The account's own playlists offer "Edit playlist" in their menu; others' don't.
+fn editable(item: &Value) -> bool {
+    let mut found = Vec::new();
+    walk(item.get("menu").unwrap_or(&Value::Null), "playlistEditorEndpoint", &mut found);
+    !found.is_empty()
 }
 
 fn parse_collection_row(r: &Value) -> Option<Collection> {
@@ -598,6 +1065,7 @@ fn parse_collection_row(r: &Value) -> Option<Collection> {
         artist: artists_from_runs(&sub_runs),
         art: thumbnail(r.get("thumbnail").unwrap_or(&Value::Null)),
         spotify_uri: None,
+        mine: editable(r),
     })
 }
 
@@ -649,5 +1117,38 @@ mod tests {
         assert!(!l.synced);
         assert_eq!(l.by.as_deref(), Some("LyricFind"));
         assert!(parse_lyrics(&json!({})).is_none());
+    }
+
+    #[test]
+    fn a_playlist_ends_where_its_songs_do_not_at_the_suggestions() {
+        let more = |t: &str| json!([{ "nextContinuationData": { "continuation": t } }]);
+        // One page of songs, then the section list's link to the suggestions under it.
+        let page = json!({ "contents": { "sectionListRenderer": {
+            "contents": [{ "musicPlaylistShelfRenderer": { "contents": [] } }],
+            "continuations": more("suggestions"),
+        } } });
+        assert!(find_continuation(&page).is_none());
+        // A longer list links to more of its songs from inside the shelf.
+        let page = json!({ "contents": { "sectionListRenderer": {
+            "contents": [{ "musicPlaylistShelfRenderer": { "continuations": more("songs") } }],
+            "continuations": more("suggestions"),
+        } } });
+        assert_eq!(find_continuation(&page).map(|c| c.token().to_string()), Some("songs".into()));
+    }
+
+    #[test]
+    fn own_playlists_are_the_ones_you_can_edit_and_artists_follow_from_the_header() {
+        let own = json!({ "menu": { "menuRenderer": { "items": [
+            { "menuNavigationItemRenderer": { "navigationEndpoint": { "playlistEditorEndpoint": {} } } },
+        ] } } });
+        assert!(editable(&own));
+        assert!(!editable(&json!({ "menu": { "menuRenderer": { "items": [] } } })));
+
+        let button = |id: &str| json!({ "subscribeButtonRenderer": { "channelId": id } });
+        let page = json!({
+            "contents": [button("someone else")],
+            "header": { "musicImmersiveHeaderRenderer": { "subscriptionButton": button("the artist") } },
+        });
+        assert_eq!(follow_button(&page).unwrap()["channelId"], "the artist");
     }
 }

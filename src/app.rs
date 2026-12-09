@@ -3,17 +3,19 @@
 
 use crate::config::{self, Config};
 use crate::media::Media;
-use crate::model::{Collection, CollectionKind, Lyrics, Row, Source, Track};
+use crate::model::{Artist, ArtistPage, Category, Collection, CollectionKind, Lyrics, Row, SongLinks, Source, Track};
 use crate::player::mpv::Mpv;
 use crate::player::soloist::Soloist;
 use crate::player::{Events, Kind, PlayerEvent, SoloistState};
 use crate::queue::{Queue, Repeat};
 use crate::settings::{Job, Settings};
-use crate::spotify::Spotify;
+use crate::spotify::{Device, Spotify};
 use crate::theme::Theme;
 use crate::youtube::YouTube;
 use anyhow::Result;
-use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 use ratatui_image::picker::Picker;
@@ -35,7 +37,12 @@ pub enum PageKey {
     Liked(Source),
     Playlists(Source),
     Albums(Source),
+    /// Moods, genres, charts and new releases.
+    Browse(Source),
+    /// One place in Browse, by `Category::id`.
+    Category(Source, String),
     Collection(Source, String),
+    Artist(Source, String),
     Settings,
 }
 
@@ -46,7 +53,10 @@ impl PageKey {
             | PageKey::Liked(s)
             | PageKey::Playlists(s)
             | PageKey::Albums(s)
-            | PageKey::Collection(s, _) => Some(*s),
+            | PageKey::Browse(s)
+            | PageKey::Category(s, _)
+            | PageKey::Collection(s, _)
+            | PageKey::Artist(s, _) => Some(*s),
             _ => None,
         }
     }
@@ -156,7 +166,10 @@ impl Tab {
             | PageKey::Liked(s)
             | PageKey::Playlists(s)
             | PageKey::Albums(s)
-            | PageKey::Collection(s, _) => Tab::Source(*s),
+            | PageKey::Browse(s)
+            | PageKey::Category(s, _)
+            | PageKey::Collection(s, _)
+            | PageKey::Artist(s, _) => Tab::Source(*s),
         }
     }
 }
@@ -164,7 +177,7 @@ impl Tab {
 /// The lists under a source tab, in order.
 /// A source's lists, in the order ← → walks them.
 pub fn library_keys(src: Source) -> Vec<PageKey> {
-    let mut keys = vec![PageKey::Liked(src), PageKey::Playlists(src), PageKey::Albums(src)];
+    let mut keys = vec![PageKey::Liked(src), PageKey::Playlists(src), PageKey::Albums(src), PageKey::Browse(src)];
     if src == Source::Spotify {
         keys.insert(0, PageKey::ForYou(src));
     }
@@ -176,6 +189,7 @@ pub fn list_label(key: &PageKey) -> &'static str {
         PageKey::ForYou(_) => "Made For You",
         PageKey::Playlists(_) => "Playlists",
         PageKey::Albums(_) => "Albums",
+        PageKey::Browse(_) => "Browse",
         _ => "Liked songs",
     }
 }
@@ -205,6 +219,78 @@ pub struct Now {
     pub context_track: Option<Track>,
 }
 
+struct Listen {
+    id: String,
+    /// When it started playing, in seconds since 1970.
+    at: u64,
+    heard_ms: u64,
+    last: Instant,
+    pos: u64,
+    told: bool,
+    sent: bool,
+}
+
+impl Listen {
+    /// Counts how long the song has played, called once per loop. Says when it has played two
+    /// seconds, to show it in a notification and as playing now. Gives the time it started once
+    /// it's a listen: half its length played, or four minutes, as ListenBrainz and Last.fm count.
+    fn step(cur: &mut Option<Listen>, t: &Track, playing: bool, pos: u64, now: Instant) -> (bool, Option<u64>) {
+        // Played again from the start, as repeat one does.
+        let again = |l: &Listen| pos < 5_000 && pos + 10_000 < l.pos;
+        if !cur.as_ref().is_some_and(|l| l.id == t.id && !again(l)) {
+            *cur = Some(Listen { id: t.id.clone(), at: 0, heard_ms: 0, last: now, pos, told: false, sent: false });
+        }
+        let l = cur.as_mut().expect("set above");
+        if playing {
+            if l.heard_ms == 0 {
+                l.at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            }
+            // A long gap is the computer asleep, not listening.
+            l.heard_ms += now.duration_since(l.last).min(Duration::from_secs(5)).as_millis() as u64;
+        }
+        l.last = now;
+        l.pos = pos;
+        let started = !l.told && l.heard_ms >= 2_000;
+        l.told |= started;
+        let enough = t.duration_ms.map_or(240_000, |d| (d / 2).min(240_000));
+        let listened = !l.sent && t.duration_ms.is_none_or(|d| d >= 30_000) && l.heard_ms >= enough;
+        l.sent |= listened;
+        (started, listened.then_some(l.at))
+    }
+}
+
+#[cfg(test)]
+mod listen_tests {
+    use super::*;
+
+    #[test]
+    fn a_listen_is_half_the_song_played_once_and_again_on_repeat() {
+        let t = Track { id: "a".into(), duration_ms: Some(200_000), ..Default::default() };
+        let mut cur = None;
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let mut said = Vec::new();
+        let mut play = |cur: &mut Option<Listen>, s: u64, pos: u64, playing: bool| {
+            let (started, listened) = Listen::step(cur, &t, playing, pos * 1000, at(s));
+            if started {
+                said.push(format!("started {s}"));
+            }
+            if listened.is_some() {
+                said.push(format!("listened {s}"));
+            }
+        };
+        // Paused from 30 to 60 seconds, which doesn't count, then to the end.
+        for s in 0..200 {
+            play(&mut cur, s, s.min(30) + s.saturating_sub(60), !(30..60).contains(&s));
+        }
+        // Repeat one: the same song from the start is another listen.
+        for s in 200..305 {
+            play(&mut cur, s, s - 200, true);
+        }
+        assert_eq!(said, ["started 2", "listened 130", "started 202", "listened 300"]);
+    }
+}
+
 pub struct SearchState {
     pub query: String,
     pub editing: bool,
@@ -217,9 +303,32 @@ pub enum AppMsg {
     Input(Event),
     Player(PlayerEvent),
     Media(MediaControlEvent),
-    Loaded(PageKey, Result<Vec<Row>, PageError>),
+    /// A page's rows, and its title when only the service knew it.
+    Loaded(PageKey, Result<(Vec<Row>, Option<String>), PageError>),
+    /// Where a song's artist or album is, asked for from its menu.
+    Links(MenuItem, Result<SongLinks, String>),
+    /// A radio from the song: songs like it, as its service picks them.
+    Radio(Track, Result<Vec<Track>, String>),
+    /// A command from `hum next` and the like, answered with the playing state as JSON.
+    Control(String, tokio::sync::oneshot::Sender<String>),
+    /// The playlists the song in the menu can be added to.
+    OwnPlaylists(String, Result<Vec<(Collection, bool)>, String>),
+    /// The song went into a playlist (true), was there already (false), or didn't.
+    /// `made`: the playlist is new.
+    AddedTo {
+        song: String,
+        list: Collection,
+        made: bool,
+        r: Result<bool, String>,
+    },
     Search(u64, Source, Result<(Vec<Track>, Vec<Collection>), String>),
     Enqueue(String, Result<Vec<Track>, String>),
+    /// A song or playlist taken out of a list on its service: the list, the row it was, the id,
+    /// and what to say.
+    Removed(PageKey, usize, String, Result<String, String>),
+    Devices(Result<Vec<Device>, String>),
+    /// Playback moved to the named device, or didn't.
+    MovedTo(String, Result<(), String>),
     Art(String, Result<image::DynamicImage, String>),
     Job(Job, Result<String, String>),
     SpotifyName(String),
@@ -236,6 +345,14 @@ pub enum AppMsg {
     SpotifyCode(String),
     StartSoloist,
     StartMpv,
+    /// The latest stable hum, when it is newer than this one.
+    Newer(Option<String>),
+    /// Whether the menu's album, playlist or artist is in the library, by the menu's id.
+    InLibrary(String, Result<bool, String>),
+    InLibrarySet(Row, bool, Result<(), String>),
+    /// A list being copied: its title, songs looked for, of how many.
+    Copying(String, usize, usize),
+    Copied(String, Source, Result<(usize, usize), String>),
 }
 
 #[derive(Clone)]
@@ -293,13 +410,355 @@ impl Client {
             Client::Sp(c) => c.search(q).await,
         }
     }
+    async fn artist(&self, id: &str) -> Result<ArtistPage> {
+        match self {
+            Client::Yt(c) => c.artist(id).await,
+            Client::Sp(c) => c.artist(id).await,
+        }
+    }
+    async fn radio(&self, id: &str) -> Result<Vec<Track>> {
+        match self {
+            Client::Yt(c) => c.radio(id).await,
+            Client::Sp(c) => c.radio(id).await,
+        }
+    }
+    async fn own_playlists(&self, id: &str) -> Result<Vec<(Collection, bool)>> {
+        match self {
+            Client::Yt(c) => c.own_playlists(id).await,
+            Client::Sp(c) => c.own_playlists().await,
+        }
+    }
+    /// False when the playlist holds the song already.
+    async fn add_to_playlist(&self, list: &str, id: &str) -> Result<bool> {
+        match self {
+            Client::Yt(c) => c.add_to_playlist(list, id).await.map(|()| true),
+            Client::Sp(c) => c.add_to_playlist(list, id).await,
+        }
+    }
+    async fn remove_from_playlist(&self, list: &str, id: &str, nth: usize) -> Result<()> {
+        match self {
+            Client::Yt(c) => c.remove_from_playlist(list, id, nth).await,
+            Client::Sp(c) => c.remove_from_playlist(list, id, nth).await,
+        }
+    }
+    /// On Spotify, as in its apps, this takes the playlist out of the account's playlists.
+    async fn delete_playlist(&self, list: &str) -> Result<()> {
+        match self {
+            Client::Yt(c) => c.delete_playlist(list).await,
+            Client::Sp(c) => c.drop_playlist(list).await,
+        }
+    }
+    async fn new_playlist(&self, name: &str, id: &str) -> Result<Collection> {
+        match self {
+            Client::Yt(c) => c.new_playlist(name, id).await,
+            Client::Sp(c) => c.new_playlist(name, id).await,
+        }
+    }
+    async fn browse(&self) -> Result<Vec<Row>> {
+        match self {
+            Client::Yt(c) => c.browse().await,
+            Client::Sp(c) => c.browse().await,
+        }
+    }
+    async fn category(&self, id: &str) -> Result<Vec<(String, Vec<Row>)>> {
+        match self {
+            Client::Yt(c) => c.category(id).await,
+            Client::Sp(c) => c.category(id).await,
+        }
+    }
+    async fn links(&self, id: &str) -> Result<SongLinks> {
+        match self {
+            Client::Yt(c) => c.links(id).await,
+            Client::Sp(c) => c.links(id).await,
+        }
+    }
+    async fn add_many(&self, list: &str, ids: &[String]) -> Result<()> {
+        match self {
+            Client::Yt(c) => c.add_many(list, ids).await,
+            Client::Sp(c) => c.add_many(list, ids).await,
+        }
+    }
+    /// Whether the album or playlist is in the library, or the artist followed.
+    async fn in_library(&self, row: &Row) -> Result<bool> {
+        match (self, row) {
+            (Client::Yt(c), Row::Artist(a)) => c.follows(&a.id).await,
+            (Client::Sp(c), Row::Artist(a)) => c.follows(&a.id).await,
+            (Client::Sp(c), Row::Collection(x)) if x.kind == CollectionKind::Album => c.album_saved(&x.id).await,
+            (_, Row::Collection(x)) => {
+                let lists = match x.kind {
+                    CollectionKind::Album => self.albums().await?,
+                    CollectionKind::Playlist => self.playlists().await?,
+                };
+                Ok(lists.iter().any(|l| l.id == x.id))
+            }
+            _ => Ok(false),
+        }
+    }
+    async fn set_in_library(&self, row: &Row, on: bool) -> Result<()> {
+        match (self, row) {
+            (Client::Yt(c), Row::Artist(a)) => c.set_following(&a.id, on).await,
+            (Client::Sp(c), Row::Artist(a)) => c.set_following(&a.id, on).await,
+            (Client::Yt(c), Row::Collection(x)) => c.set_saved(x, on).await,
+            (Client::Sp(c), Row::Collection(x)) => c.set_saved(x, on).await,
+            _ => anyhow::bail!("Only albums, playlists and artists go in the library"),
+        }
+    }
+}
+
+/// `hum __library_test <source>`: flips Portishead and Dummy in the library and back, and copies
+/// Dummy from the other service as a playlist, then takes that playlist away. Prints names and
+/// states only.
+pub async fn library_test(cfg: &Config, source: Source) -> Result<()> {
+    use anyhow::Context;
+    let yt = || Ok::<_, anyhow::Error>(Client::Yt(Arc::new(YouTube::new(&cfg.cookies_path())?)));
+    let sp = || async { Ok::<_, anyhow::Error>(Client::Sp(Arc::new(Spotify::connect().await?))) };
+    let (client, other) = match source {
+        Source::YouTube => (yt()?, sp().await?),
+        Source::Spotify => (sp().await?, yt()?),
+    };
+    let (tracks, _) = client.search("Portishead Glory Box").await?;
+    let t = tracks.iter().find(|t| t.artist.contains("Portishead")).context("no Glory Box")?;
+    let links = client.links(&t.id).await?;
+    for row in [links.artist.map(Row::Artist), links.album.clone().map(Row::Collection)].into_iter().flatten() {
+        let name = match &row {
+            Row::Artist(a) => a.name.clone(),
+            Row::Collection(c) => c.title.clone(),
+            _ => continue,
+        };
+        // The services take a few seconds to show a change.
+        let was = client.in_library(&row).await?;
+        client.set_in_library(&row, !was).await?;
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        let flipped = client.in_library(&row).await?;
+        client.set_in_library(&row, was).await?;
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        let back = client.in_library(&row).await?;
+        println!("{name}: was {was}, flipped {flipped}, back {back}");
+    }
+    // The album, copied the other way: from `other` into this service.
+    let (_, albums) = other.search("Portishead Dummy").await?;
+    let album = albums.iter().find(|c| c.kind == CollectionKind::Album).context("no Dummy album")?.clone();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (made, n, total) = copy_list(other, client.clone(), &album, &tx).await?;
+    println!("copied {}: {n} of {total}", album.title);
+    let songs = client.tracks(&made).await?;
+    println!("the copy holds {} songs", songs.len());
+    client.delete_playlist(&made.id).await?;
+    println!("copy taken away");
+    Ok(())
+}
+
+/// Takes out of `from` the songs and albums `keep` found too.
+fn drop_found_in(from: &mut (Vec<Track>, Vec<Collection>), keep: &(Vec<Track>, Vec<Collection>)) {
+    from.0.retain(|t| crate::matching::best(t, &keep.0).is_none());
+    from.1.retain(|c| !keep.1.iter().any(|k| crate::matching::same_album(c, k)));
+}
+
+/// Copies a list's songs to a new playlist on the other service, as far as they're found
+/// there. Returns how many were found, of how many.
+async fn copy_list(
+    from: Client,
+    to: Client,
+    c: &Collection,
+    tx: &UnboundedSender<AppMsg>,
+) -> Result<(Collection, usize, usize)> {
+    use futures::StreamExt;
+    let tracks = from.tracks(c).await?;
+    let total = tracks.len();
+    // A few searches at a time, in order, so the copy keeps the list's order.
+    let mut found = futures::stream::iter(tracks.into_iter().map(|t| {
+        let to = to.clone();
+        async move {
+            let (songs, _) = to.search(&crate::matching::query(&t)).await.ok()?;
+            crate::matching::best(&t, &songs).map(|m| m.id.clone())
+        }
+    }))
+    .buffered(4)
+    .enumerate();
+    let mut ids: Vec<String> = Vec::new();
+    while let Some((i, id)) = found.next().await {
+        let _ = tx.send(AppMsg::Copying(c.title.clone(), i + 1, total));
+        if let Some(id) = id.filter(|id| !ids.contains(id)) {
+            ids.push(id);
+        }
+    }
+    let Some((first, rest)) = ids.split_first() else {
+        anyhow::bail!("None of {}'s songs turned up", c.title);
+    };
+    let list = to.new_playlist(&c.title, first).await?;
+    if !rest.is_empty() {
+        to.add_many(&list.id, rest).await?;
+    }
+    Ok((list, ids.len(), total))
+}
+
+/// What `m` offers for a song.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MenuItem {
+    Artist,
+    Album,
+    Radio,
+    Playlist,
+    Link,
+    /// An album or playlist into the library, or out.
+    Save,
+    Follow,
+    /// A list's songs to a new playlist on the other service.
+    CopyTo(Source),
+}
+
+impl MenuItem {
+    pub fn label(self) -> &'static str {
+        match self {
+            MenuItem::Artist => "Go to the artist",
+            MenuItem::Album => "Go to the album",
+            MenuItem::Radio => "Start radio",
+            MenuItem::Playlist => "Add to a playlist",
+            MenuItem::Link => "Copy the link",
+            MenuItem::Save => "Save to your library",
+            MenuItem::Follow => "Follow",
+            MenuItem::CopyTo(Source::Spotify) => "Copy to Spotify",
+            MenuItem::CopyTo(Source::YouTube) => "Copy to YouTube Music",
+        }
+    }
+}
+
+/// The song menu: a song and what can be done with it.
+pub struct SongMenu {
+    pub track: Track,
+    pub items: Vec<MenuItem>,
+    pub sel: usize,
+    /// After "Add to a playlist": the playlists to choose from.
+    pub picker: Option<ListPicker>,
+    /// The album, playlist or artist the menu is about, when it isn't a song.
+    pub thing: Option<Row>,
+    /// Whether that is in the library already; None until the service says.
+    pub saved: Option<bool>,
+}
+
+/// Finding in the list on screen: what's typed, and where the selection was before.
+pub struct Find {
+    pub query: String,
+    pub key: PageKey,
+    pub was: usize,
+}
+
+/// The words a row can be found by, lowercase.
+fn findable(row: &Row) -> Option<String> {
+    let s = match row {
+        Row::Track(t) => format!("{} {} {}", t.title, t.artist, t.album),
+        Row::Collection(c) | Row::PlayContext(c) => format!("{} {}", c.title, c.subtitle),
+        Row::Artist(a) => a.name.clone(),
+        Row::Category(c) => c.title.clone(),
+        Row::Header(_) | Row::Note(_) => return None,
+    };
+    Some(s.to_lowercase())
+}
+
+/// The playlists a song can go into. Row 0 makes a new one; row i + 1 is `lists[i]`.
+/// What a click lands on. The screen records these as it draws.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Hit {
+    Tab(Tab),
+    /// One of a service's lists: Liked songs, Playlists and so on.
+    List(PageKey),
+    /// A row of the list on screen.
+    Row(usize),
+    /// A row in Settings, by its place in `settings::items()`.
+    Setting(usize),
+    /// The progress bar, from its first column, this wide.
+    Seek {
+        x: u16,
+        w: u16,
+    },
+    PlayPause,
+    Volume,
+    /// A menu, picker or help over the screen: clicks outside it close it.
+    Overlay,
+    /// A row in that menu or picker.
+    Choice(usize),
+}
+
+/// `c`: the account's Spotify Connect devices, to move playback to one.
+pub struct DevicePicker {
+    /// None while they load.
+    pub list: Option<Vec<Device>>,
+    pub sel: usize,
+}
+
+pub struct ListPicker {
+    /// Each with whether it holds the song already. None while they load.
+    pub lists: Option<Vec<(Collection, bool)>>,
+    pub sel: usize,
+    /// The new playlist's name, while it is typed.
+    pub naming: Option<String>,
+}
+
+impl SongMenu {
+    fn new(track: Track) -> Option<Self> {
+        let mut items = Vec::new();
+        if !track.artist.is_empty() {
+            items.push(MenuItem::Artist);
+        }
+        if !track.album.is_empty() {
+            items.push(MenuItem::Album);
+        }
+        items.push(MenuItem::Radio);
+        items.push(MenuItem::Playlist);
+        items.push(MenuItem::Link);
+        Some(Self { track, items, sel: 0, picker: None, thing: None, saved: None })
+    }
+
+    /// The menu for an album, a playlist or an artist. `other` is the other service, when it's
+    /// connected, for copying a list there.
+    fn of(row: Row, other: Option<Source>) -> Option<Self> {
+        let (source, title, mut items) = match &row {
+            Row::Collection(c) => {
+                // Your own playlists are in the library already; d deletes them.
+                let mut items = if c.mine { vec![] } else { vec![MenuItem::Save] };
+                items.extend(other.map(MenuItem::CopyTo));
+                (c.source, c.title.clone(), items)
+            }
+            Row::Artist(a) => (a.source, a.name.clone(), vec![MenuItem::Follow]),
+            _ => return None,
+        };
+        items.push(MenuItem::Link);
+        let id = format!("menu:{}", row.link().unwrap_or_default());
+        let track = Track { source, title, id, ..Default::default() };
+        Some(Self { track, items, sel: 0, picker: None, thing: Some(row), saved: None })
+    }
+
+    pub fn label(&self, item: MenuItem) -> &'static str {
+        match (item, self.saved) {
+            (MenuItem::Save, Some(true)) => "Remove from your library",
+            (MenuItem::Follow, Some(true)) => "Stop following",
+            _ => item.label(),
+        }
+    }
+
+    /// What the item leads to, to show beside it.
+    pub fn detail(&self, item: MenuItem) -> &str {
+        match item {
+            MenuItem::Artist => &self.track.artist,
+            MenuItem::Album => &self.track.album,
+            MenuItem::Radio => "songs like this one",
+            MenuItem::Playlist => self.track.source.name(),
+            MenuItem::Save | MenuItem::Follow if self.saved.is_none() => "",
+            MenuItem::Save | MenuItem::Follow => self.track.source.name(),
+            MenuItem::CopyTo(_) => "as a new playlist",
+            MenuItem::Link => match self.track.source {
+                Source::YouTube => "music.youtube.com",
+                Source::Spotify => "open.spotify.com",
+            },
+        }
+    }
 }
 
 pub struct App {
     pub cfg: Config,
     pub theme: Theme,
     pub(crate) tx: UnboundedSender<AppMsg>,
-    http: reqwest::Client,
+    pub(crate) http: reqwest::Client,
     started: Instant,
 
     pub(crate) yt: Option<Arc<YouTube>>,
@@ -346,6 +805,22 @@ pub struct App {
     pub liked: Option<(String, Option<bool>)>,
     pub search: SearchState,
     pub help: bool,
+    /// The song menu, while it is open.
+    pub menu: Option<SongMenu>,
+    pub devices: Option<DevicePicker>,
+    pub(crate) keys: crate::keys::Keys,
+    /// Where things were drawn last frame, for the mouse. Topmost last.
+    pub hits: std::cell::RefCell<Vec<(Rect, Hit)>>,
+    pub find: Option<Find>,
+    /// The row `d` was pressed on once, and when: a second press takes it out.
+    removing: Option<(PageKey, usize, Instant)>,
+    /// The song from last time, shown paused at this point while no player has it yet. Play
+    /// loads it and seeks there.
+    restored: Option<u64>,
+    /// Where to seek once the player says the song is playing.
+    seek_on_start: Option<u64>,
+    /// When the session was last saved, and what it held then.
+    saved: (Instant, u64),
     pub status: Option<Status>,
     /// Rows the list pane showed last frame, for paging keys.
     pub list_h: usize,
@@ -360,6 +835,11 @@ pub struct App {
     pub art_rect: Option<Rect>,
     media: Option<Media>,
     pub(crate) discord: Option<crate::discord::Discord>,
+    pub(crate) listenbrainz: Option<crate::listenbrainz::ListenBrainz>,
+    /// The song being listened to, for ListenBrainz and notifications.
+    listen: Option<Listen>,
+    /// A newer stable hum, for Settings.
+    pub(crate) newer: Option<String>,
     media_force: bool,
     pub quit: bool,
 
@@ -406,6 +886,7 @@ impl App {
         tx: UnboundedSender<AppMsg>,
     ) -> Self {
         let volume = cfg.volume.min(100);
+        let keys = crate::keys::Keys::new(&cfg.keys);
         let mut app = App {
             cfg,
             theme,
@@ -449,6 +930,15 @@ impl App {
             liked: None,
             search: SearchState { query: String::new(), editing: false, seq: 0, results: HashMap::new(), pending: 0 },
             help: false,
+            menu: None,
+            find: None,
+            removing: None,
+            hits: Default::default(),
+            keys,
+            devices: None,
+            restored: None,
+            seek_on_start: None,
+            saved: (Instant::now(), 0),
             status: None,
             list_h: 10,
             picker,
@@ -459,6 +949,12 @@ impl App {
             art_rect: None,
             media: None,
             discord: None,
+            // Tests never send listens.
+            listenbrainz: crate::listenbrainz::load_token()
+                .filter(|_| !cfg!(test))
+                .map(|t| crate::listenbrainz::ListenBrainz::start(reqwest::Client::new(), t)),
+            listen: None,
+            newer: None,
             media_force: false,
             quit: false,
             settings: Settings::default(),
@@ -484,8 +980,12 @@ impl App {
 
         self.ptx = Some(ptx);
         self.connect_sources();
+        self.check_updates();
         self.start_mpv();
         self.start_soloist();
+        if let Some(p) = self.keys.problems.first().cloned() {
+            self.say(Kind::Warn, p);
+        }
 
         let (mtx, mut mrx) = mpsc::unbounded_channel::<MediaControlEvent>();
         let tx = self.tx.clone();
@@ -499,6 +999,9 @@ impl App {
         self.media = Media::new(mtx);
 
         self.recent = crate::recent::load();
+        if let Some(s) = crate::session::load() {
+            self.restore(s);
+        }
         self.open_root(PageKey::Home);
         for src in [Source::YouTube, Source::Spotify] {
             if self.client(src).is_some() {
@@ -522,7 +1025,23 @@ impl App {
         self.yt_err = None;
         if self.cfg.youtube.enabled {
             match YouTube::new(&self.cfg.cookies_path()) {
-                Ok(y) if y.is_signed_in() => self.yt = Some(Arc::new(y)),
+                Ok(y) if y.is_signed_in() => {
+                    let yt = Arc::new(y);
+                    // Google ends a session after about two hours unless a browser renews it, and
+                    // mpv and yt-dlp play from the cookie file without hum noticing. So the
+                    // sign-in renews every hour while hum runs. Stops when this client goes.
+                    if !cfg!(test) && tokio::runtime::Handle::try_current().is_ok() {
+                        let weak = Arc::downgrade(&yt);
+                        tokio::spawn(async move {
+                            loop {
+                                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                                let Some(yt) = weak.upgrade() else { break };
+                                yt.renew().await;
+                            }
+                        });
+                    }
+                    self.yt = Some(yt);
+                }
                 Ok(_) => {
                     self.yt_err = Some(PageError {
                         title: "Your YouTube cookies are signed out.".into(),
@@ -646,7 +1165,7 @@ impl App {
         }
         match self.tabs[to as usize] {
             // Coming from the right, land on the last list.
-            Tab::Source(s) if delta < 0 => self.arrive(PageKey::Albums(s)),
+            Tab::Source(s) if delta < 0 => self.arrive(library_keys(s).pop().unwrap_or(PageKey::Liked(s))),
             Tab::Source(s) => self.arrive(library_keys(s).remove(0)),
             // Passing through Search mustn't grab the arrows for typing.
             Tab::Home => self.arrive(PageKey::Home),
@@ -731,7 +1250,8 @@ impl App {
             PageKey::Liked(s) => format!("{} · Liked songs", s.name()),
             PageKey::Playlists(s) => format!("{} · Playlists", s.name()),
             PageKey::Albums(s) => format!("{} · Albums", s.name()),
-            PageKey::Collection(..) => String::new(),
+            PageKey::Browse(s) => format!("{} · Browse", s.name()),
+            PageKey::Category(..) | PageKey::Collection(..) | PageKey::Artist(..) => String::new(),
             PageKey::Settings => "Settings".into(),
         }
     }
@@ -877,6 +1397,374 @@ impl App {
         }
     }
 
+    fn open_category(&mut self, c: Category) {
+        let key = PageKey::Category(c.source, c.id.clone());
+        let page = self.pages.entry(key.clone()).or_insert_with(|| Page::new(c.title.clone()));
+        let need = !page.loaded && !page.loading;
+        self.stack.push(key.clone());
+        if need {
+            self.load(key);
+        }
+    }
+
+    fn open_artist(&mut self, a: Artist) {
+        let key = PageKey::Artist(a.source, a.id.clone());
+        let page = self.pages.entry(key.clone()).or_insert_with(|| Page::new(a.name.clone()));
+        let need = !page.loaded && !page.loading;
+        self.stack.push(key.clone());
+        if need {
+            self.load(key);
+        }
+    }
+
+    /// Opens what a song menu chose, on top of the place you're in. Settings has no songs, so
+    /// from there it opens over Home.
+    fn go(&mut self, item: MenuItem, links: SongLinks) {
+        let what = match item {
+            MenuItem::Artist => "who made this song",
+            _ => "which album this song is on",
+        };
+        if *self.root_key() == PageKey::Settings {
+            self.open_root(PageKey::Home);
+        }
+        match (item, links.artist, links.album) {
+            (MenuItem::Artist, Some(a), _) => self.open_artist(a),
+            (MenuItem::Album, _, Some(c)) => self.open_collection(c),
+            _ => {
+                self.say(Kind::Warn, format!("The service didn't say {what}"));
+                return;
+            }
+        }
+        self.full = false;
+    }
+
+    /// The song `m` is about: the selected one in a list, or the playing one in now playing.
+    fn menu_song(&self) -> Option<Track> {
+        if self.full {
+            return self.current_track().filter(|_| self.now.state != PlayState::Idle).cloned();
+        }
+        match self.page().and_then(|p| p.selected()) {
+            Some(Row::Track(t)) => Some(t.clone()),
+            _ => None,
+        }
+    }
+
+    fn choose(&mut self) {
+        if self.menu.as_ref().is_some_and(|m| m.picker.is_some()) {
+            self.pick_playlist();
+            return;
+        }
+        if self.menu.as_ref().is_some_and(|m| m.items.get(m.sel) == Some(&MenuItem::Playlist)) {
+            self.open_picker();
+            return;
+        }
+        let Some(m) = self.menu.take() else { return };
+        let Some(&item) = m.items.get(m.sel) else { return };
+        if let Some(row) = m.thing {
+            match item {
+                MenuItem::Save | MenuItem::Follow => self.set_in_library(row, !m.saved.unwrap_or(false)),
+                MenuItem::CopyTo(to) => {
+                    if let Row::Collection(c) = row {
+                        self.copy_to(c, to);
+                    }
+                }
+                _ => self.copy_link(&row),
+            }
+            return;
+        }
+        if item == MenuItem::Radio {
+            self.fetch_radio(m.track);
+            return;
+        }
+        if item == MenuItem::Link {
+            self.copy_link(&Row::Track(m.track));
+            return;
+        }
+        let links = SongLinks::of(&m.track);
+        let known = match item {
+            MenuItem::Artist => links.artist.is_some(),
+            _ => links.album.is_some(),
+        };
+        if known {
+            self.go(item, links);
+            return;
+        }
+        let Some(client) = self.client(m.track.source) else {
+            self.say(Kind::Warn, format!("{} isn't connected", m.track.source.name()));
+            return;
+        };
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let r = client.links(&m.track.id).await.map_err(|e| first_line(&e));
+            let _ = tx.send(AppMsg::Links(item, r));
+        });
+    }
+
+    /// `m` on an album, a playlist or an artist.
+    fn open_thing_menu(&mut self) {
+        let Some(row) = self.page().and_then(|p| p.selected()).cloned() else { return };
+        let src = match &row {
+            Row::Collection(c) => c.source,
+            Row::Artist(a) => a.source,
+            _ => return,
+        };
+        let other = [Source::YouTube, Source::Spotify]
+            .into_iter()
+            .find(|s| *s != src && self.client(*s).is_some())
+            .filter(|_| matches!(row, Row::Collection(_)));
+        let Some(m) = SongMenu::of(row.clone(), other) else { return };
+        let id = m.track.id.clone();
+        self.menu = Some(m);
+        if let Some(client) = self.client(src)
+            && self
+                .menu
+                .as_ref()
+                .is_some_and(|m| m.items.iter().any(|i| matches!(i, MenuItem::Save | MenuItem::Follow)))
+        {
+            let tx = self.tx.clone();
+            tokio::spawn(async move {
+                let r = client.in_library(&row).await.map_err(|e| first_line(&e));
+                let _ = tx.send(AppMsg::InLibrary(id, r));
+            });
+        }
+    }
+
+    fn set_in_library(&mut self, row: Row, on: bool) {
+        let src = match &row {
+            Row::Collection(c) => c.source,
+            Row::Artist(a) => a.source,
+            _ => return,
+        };
+        let Some(client) = self.client(src) else {
+            self.say(Kind::Warn, format!("{} isn't connected", src.name()));
+            return;
+        };
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let r = client.set_in_library(&row, on).await.map_err(|e| first_line(&e));
+            let _ = tx.send(AppMsg::InLibrarySet(row, on, r));
+        });
+    }
+
+    fn on_library_set(&mut self, row: Row, on: bool, r: Result<(), String>) {
+        if let Err(e) = r {
+            self.say(Kind::Error, e);
+            return;
+        }
+        let text = match (&row, on) {
+            (Row::Artist(a), true) => format!("Following {}", a.name),
+            (Row::Artist(a), false) => format!("Stopped following {}", a.name),
+            (Row::Collection(c), true) => format!("Saved {} to your library", c.title),
+            (Row::Collection(c), false) => format!("Took {} out of your library", c.title),
+            _ => return,
+        };
+        self.say(Kind::Info, text);
+        if let Row::Collection(c) = row {
+            let key = match c.kind {
+                CollectionKind::Album => PageKey::Albums(c.source),
+                CollectionKind::Playlist => PageKey::Playlists(c.source),
+            };
+            if self.pages.contains_key(&key) {
+                self.load(key);
+            }
+        }
+    }
+
+    fn copy_to(&mut self, c: Collection, to: Source) {
+        let (Some(from), Some(dest)) = (self.client(c.source), self.client(to)) else {
+            self.say(Kind::Warn, format!("{} isn't connected", to.name()));
+            return;
+        };
+        self.say(Kind::Info, format!("Copying {} to {}", c.title, to.name()));
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let r = copy_list(from, dest, &c, &tx).await.map(|(_, n, total)| (n, total)).map_err(|e| first_line(&e));
+            let _ = tx.send(AppMsg::Copied(c.title, to, r));
+        });
+    }
+
+    fn fetch_radio(&mut self, seed: Track) {
+        let Some(client) = self.client(seed.source) else {
+            self.say(Kind::Warn, format!("{} isn't connected", seed.source.name()));
+            return;
+        };
+        self.say(Kind::Info, format!("Starting radio from {}…", seed.title));
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let r = client.radio(&seed.id).await.map_err(|e| first_line(&e));
+            let _ = tx.send(AppMsg::Radio(seed, r));
+        });
+    }
+
+    /// The radio becomes the queue, the song it came from first. A song already playing keeps
+    /// playing; any other starts.
+    fn start_radio(&mut self, seed: Track, mut tracks: Vec<Track>) {
+        tracks.retain(|t| t.id != seed.id);
+        if tracks.is_empty() {
+            self.say(Kind::Warn, format!("{} has no radio for this song", seed.source.name()));
+            return;
+        }
+        let n = tracks.len();
+        let playing = self.now.context.is_none()
+            && self.now.state != PlayState::Idle
+            && self.queue.current().is_some_and(|t| t.id == seed.id);
+        tracks.insert(0, seed.clone());
+        self.queue.replace(tracks, 0);
+        if playing {
+            self.sync_queue_page();
+        } else {
+            self.fails_in_row = 0;
+            self.play_current();
+        }
+        self.say(Kind::Ok, format!("Radio from {}: {} songs", seed.title, thousands(n)));
+    }
+
+    fn open_picker(&mut self) {
+        let Some(m) = &self.menu else { return };
+        let (src, id) = (m.track.source, m.track.id.clone());
+        let Some(client) = self.client(src) else {
+            self.menu = None;
+            self.say(Kind::Warn, format!("{} isn't connected", src.name()));
+            return;
+        };
+        if let Some(m) = &mut self.menu {
+            m.picker = Some(ListPicker { lists: None, sel: 0, naming: None });
+        }
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let r = client.own_playlists(&id).await.map_err(|e| first_line(&e));
+            let _ = tx.send(AppMsg::OwnPlaylists(id, r));
+        });
+    }
+
+    /// Enter in the picker: name a new playlist, make it, or add to the chosen one.
+    fn pick_playlist(&mut self) {
+        let Some(m) = &mut self.menu else { return };
+        let Some(p) = &mut m.picker else { return };
+        let track = m.track.clone();
+        let task = match (&p.naming, p.sel) {
+            (Some(name), _) => {
+                let name = name.trim().to_string();
+                if name.is_empty() {
+                    return;
+                }
+                let list = Collection {
+                    source: track.source,
+                    kind: CollectionKind::Playlist,
+                    id: String::new(),
+                    title: name,
+                    subtitle: String::new(),
+                    artist: None,
+                    art: None,
+                    spotify_uri: None,
+                    mine: true,
+                };
+                (list, true)
+            }
+            (None, 0) => {
+                if p.lists.is_some() {
+                    p.naming = Some(String::new());
+                }
+                return;
+            }
+            (None, i) => match p.lists.as_ref().and_then(|l| l.get(i - 1)) {
+                Some((list, true)) => {
+                    let text = format!("{} is in {} already", track.title, list.title);
+                    self.menu = None;
+                    self.say(Kind::Info, text);
+                    return;
+                }
+                Some((list, false)) => (list.clone(), false),
+                None => return,
+            },
+        };
+        self.menu = None;
+        let Some(client) = self.client(track.source) else { return };
+        let (list, made) = task;
+        self.say(Kind::Info, format!("Adding {} to {}…", track.title, list.title));
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let (list, r) = if made {
+                match client.new_playlist(&list.title, &track.id).await {
+                    Ok(l) => (l, Ok(true)),
+                    Err(e) => (list, Err(first_line(&e))),
+                }
+            } else {
+                let r = client.add_to_playlist(&list.id, &track.id).await.map_err(|e| first_line(&e));
+                (list, r)
+            };
+            let _ = tx.send(AppMsg::AddedTo { song: track.title, list, made, r });
+        });
+    }
+
+    fn on_added(&mut self, song: String, list: Collection, made: bool, r: Result<bool, String>) {
+        match r {
+            Ok(true) => {
+                let key = PageKey::Collection(list.source, list.id.clone());
+                if self.stack.contains(&key) {
+                    self.load(key);
+                } else {
+                    self.pages.remove(&key);
+                }
+                let lists = PageKey::Playlists(list.source);
+                if made && self.pages.contains_key(&lists) {
+                    self.load(lists);
+                }
+                let what = if made { "the new playlist " } else { "" };
+                self.say(Kind::Ok, format!("Added {song} to {what}{}", list.title));
+            }
+            Ok(false) => self.say(Kind::Info, format!("{song} is in {} already", list.title)),
+            Err(e) => self.say(Kind::Error, e),
+        }
+    }
+
+    fn picker_key(&mut self, k: KeyEvent) {
+        let Some(p) = self.menu.as_mut().and_then(|m| m.picker.as_mut()) else { return };
+        if let Some(name) = &mut p.naming {
+            match k.code {
+                KeyCode::Enter => self.pick_playlist(),
+                KeyCode::Esc => p.naming = None,
+                KeyCode::Backspace => {
+                    name.pop();
+                }
+                KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => name.push(c),
+                _ => {}
+            }
+            return;
+        }
+        let rows = p.lists.as_ref().map_or(1, |l| l.len() + 1);
+        match k.code {
+            KeyCode::Char('j') | KeyCode::Down => p.sel = (p.sel + 1).min(rows - 1),
+            KeyCode::Char('k') | KeyCode::Up => p.sel = p.sel.saturating_sub(1),
+            KeyCode::Char('g') | KeyCode::Home => p.sel = 0,
+            KeyCode::Char('G') | KeyCode::End => p.sel = rows - 1,
+            KeyCode::Enter => self.pick_playlist(),
+            KeyCode::Esc => {
+                if let Some(m) = &mut self.menu {
+                    m.picker = None;
+                }
+            }
+            KeyCode::Char('q') => self.quit = true,
+            _ => {}
+        }
+    }
+
+    fn menu_key(&mut self, k: KeyEvent) {
+        if self.menu.as_ref().is_some_and(|m| m.picker.is_some()) {
+            self.picker_key(k);
+            return;
+        }
+        let Some(m) = &mut self.menu else { return };
+        match k.code {
+            KeyCode::Char('j') | KeyCode::Down => m.sel = (m.sel + 1).min(m.items.len() - 1),
+            KeyCode::Char('k') | KeyCode::Up => m.sel = m.sel.saturating_sub(1),
+            KeyCode::Enter => self.choose(),
+            KeyCode::Esc | KeyCode::Char('m') => self.menu = None,
+            KeyCode::Char('q') => self.quit = true,
+            _ => {}
+        }
+    }
+
     fn load(&mut self, key: PageKey) {
         self.ensure_page(&key);
         let Some(src) = key.source() else { return };
@@ -906,12 +1794,15 @@ impl App {
         });
     }
 
-    fn on_loaded(&mut self, key: PageKey, r: Result<Vec<Row>, PageError>) {
+    fn on_loaded(&mut self, key: PageKey, r: Result<(Vec<Row>, Option<String>), PageError>) {
         let Some(page) = self.pages.get_mut(&key) else { return };
         page.loading = false;
         page.loaded = true;
         match r {
-            Ok(rows) => {
+            Ok((rows, title)) => {
+                if let Some(t) = title.filter(|t| !t.is_empty()) {
+                    page.title = t;
+                }
                 page.error = None;
                 page.rows = rows;
                 page.fix_sel();
@@ -941,7 +1832,21 @@ impl App {
         }
     }
 
+    /// Looks up the YouTube Music songs that can come next, so they start without a wait.
+    fn look_ahead(&self) {
+        let Some(m) = &self.mpv else { return };
+        if !matches!(self.now.state, PlayState::Playing | PlayState::Loading) || self.now.context.is_some() {
+            return;
+        }
+        for t in self.queue.coming() {
+            if t.source == Source::YouTube && !self.dead.contains(&t.id) {
+                m.look_ahead(&t.id);
+            }
+        }
+    }
+
     pub fn sync_queue_page(&mut self) {
+        self.look_ahead();
         self.ensure_page(&PageKey::Queue);
         let rows: Vec<Row> = match &self.now.context {
             // Spotify runs the list: show what it plays, read-only.
@@ -1015,11 +1920,17 @@ impl App {
         self.rebuild_search_rows();
     }
 
-    fn rebuild_search_rows(&mut self) {
+    pub(crate) fn rebuild_search_rows(&mut self) {
         self.ensure_page(&PageKey::Search);
         let empty = (Vec::new(), Vec::new());
-        let yt = self.search.results.get(&Source::YouTube).unwrap_or(&empty);
-        let sp = self.search.results.get(&Source::Spotify).unwrap_or(&empty);
+        let mut yt = self.search.results.get(&Source::YouTube).unwrap_or(&empty).clone();
+        let mut sp = self.search.results.get(&Source::Spotify).unwrap_or(&empty).clone();
+        // What both services found shows once, from the one Settings prefers.
+        match self.cfg.search_prefer.as_str() {
+            "spotify" => drop_found_in(&mut yt, &sp),
+            "youtube" => drop_found_in(&mut sp, &yt),
+            _ => {}
+        }
         let tracks = interleave(&yt.0, &sp.0);
         let albums = interleave(&yt.1, &sp.1);
         let mut rows = Vec::new();
@@ -1093,8 +2004,16 @@ impl App {
         };
         self.lyrics = Some((t.id.clone(), LyricsState::Loading));
         let (id, tx) = (t.id.clone(), self.tx.clone());
+        let lrclib = self.cfg.lrclib.then(|| (self.http.clone(), t.clone()));
         tokio::spawn(async move {
-            let r = client.lyrics(&id).await.map_err(|e| first_line(&e));
+            let mut r = client.lyrics(&id).await.map_err(|e| first_line(&e));
+            // Without timing from the service, LRCLIB may have it.
+            let timed = matches!(&r, Ok(Some(l)) if l.synced);
+            if let Some((http, t)) = lrclib.filter(|_| !timed)
+                && let Ok(Some(found)) = crate::lrclib::timed(&http, &t).await
+            {
+                r = Ok(Some(found));
+            }
             let _ = tx.send(AppMsg::Lyrics(id, r));
         });
     }
@@ -1143,7 +2062,96 @@ impl App {
         }
     }
 
+    /// Asks, in the background, whether a newer hum is out.
+    pub(crate) fn check_updates(&self) {
+        if !self.cfg.check_updates || cfg!(test) {
+            return;
+        }
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let newer = crate::update::latest().await.and_then(|l| crate::update::newer_than_this(&l));
+            let _ = tx.send(AppMsg::Newer(newer));
+        });
+    }
+
+    /// Carries out a command from outside and says what's playing after it.
+    pub(crate) fn on_control(&mut self, cmd: &str) -> serde_json::Value {
+        match cmd {
+            "play" if self.now.state != PlayState::Playing => self.toggle(),
+            "pause" => self.pause(),
+            "toggle" => self.toggle(),
+            "next" => self.next(),
+            "prev" => self.prev(),
+            "play" | "status" => {}
+            _ => return serde_json::json!({ "error": format!("hum doesn't know the command {cmd:?}") }),
+        }
+        self.state_json()
+    }
+
+    /// What's playing, for `hum status`.
+    pub(crate) fn state_json(&self) -> serde_json::Value {
+        let state = match self.now.state {
+            PlayState::Idle => "stopped",
+            PlayState::Loading => "loading",
+            PlayState::Playing => "playing",
+            PlayState::Paused => "paused",
+        };
+        let mut v = serde_json::json!({ "state": state });
+        if let Some(t) = self.current_track().filter(|_| self.now.state != PlayState::Idle) {
+            v["title"] = t.title.clone().into();
+            v["artist"] = t.artist.clone().into();
+            v["album"] = t.album.clone().into();
+            v["source"] = t.source.name().into();
+            v["id"] = t.id.clone().into();
+            v["position_ms"] = self.position().into();
+            if let Some(d) = t.duration_ms {
+                v["duration_ms"] = d.into();
+            }
+        }
+        v
+    }
+
+    /// Last time's queue, its song paused where it was.
+    pub(crate) fn restore(&mut self, s: crate::session::Session) {
+        let Some(t) = s.queue.current().cloned() else { return };
+        self.queue = s.queue;
+        self.now.source = Some(t.source);
+        self.now.state = PlayState::Paused;
+        self.set_pos(s.pos_ms);
+        self.restored = Some(s.pos_ms);
+        self.sync_queue_page();
+    }
+
+    /// Saves where you are, every 15 seconds at most and only when it changed, or now.
+    pub(crate) fn save_session(&mut self, now: bool) {
+        if cfg!(test) || (!now && self.saved.0.elapsed() < Duration::from_secs(15)) {
+            return;
+        }
+        // While Spotify runs a list, its song is what to come back to.
+        let single;
+        let queue = match &self.now.context_track {
+            Some(t) if self.now.context.is_some() => {
+                let mut q = Queue::new();
+                q.replace(vec![t.clone()], 0);
+                single = q;
+                &single
+            }
+            _ => &self.queue,
+        };
+        let pos = if self.now.state == PlayState::Idle { 0 } else { self.position() };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&(queue.tracks.len(), queue.current, queue.current().map(|t| &t.id), pos / 1000), &mut h);
+        let sig = std::hash::Hasher::finish(&h);
+        self.saved.0 = Instant::now();
+        if sig != self.saved.1 {
+            self.saved.1 = sig;
+            crate::session::save(queue, pos);
+        }
+    }
+
     fn play_current(&mut self) {
+        self.restored = None;
+        self.seek_on_start = None;
         self.leave_context();
         let Some(t) = self.queue.current().cloned() else {
             self.stop();
@@ -1158,10 +2166,12 @@ impl App {
                 Some(m) => m.play(&t.id),
                 None => {
                     self.now.state = PlayState::Idle;
-                    self.say(
-                        Kind::Error,
-                        format!("YouTube Music playback needs mpv. {}.", crate::platform::install_hint("mpv")),
-                    );
+                    let why = if self.cfg.youtube.enabled {
+                        format!("YouTube Music playback needs mpv. {}.", crate::platform::install_hint("mpv"))
+                    } else {
+                        "YouTube Music is turned off. Turn it on in Settings to play this.".into()
+                    };
+                    self.say(Kind::Error, why);
                 }
             },
             Source::Spotify => match &self.soloist {
@@ -1196,6 +2206,7 @@ impl App {
     }
 
     pub(crate) fn stop(&mut self) {
+        self.restored = None;
         self.quiet_others(None);
         self.now.state = PlayState::Idle;
         self.now.source = None;
@@ -1234,6 +2245,11 @@ impl App {
 
     fn resume(&mut self) {
         if self.now.state != PlayState::Paused {
+            return;
+        }
+        if let Some(pos) = self.restored.take() {
+            self.play_current();
+            self.seek_on_start = Some(pos).filter(|p| *p > 0);
             return;
         }
         match self.now.source {
@@ -1282,6 +2298,12 @@ impl App {
             Some(d) => ms.min(d.saturating_sub(1000)),
             None => ms,
         };
+        if self.restored.is_some() {
+            // No player has the song yet: move where play will start.
+            self.restored = Some(ms);
+            self.set_pos(ms);
+            return;
+        }
         match self.now.source {
             Some(Source::YouTube) => self.mpv.as_ref().map(|m| m.seek(ms)),
             Some(Source::Spotify) => self.soloist.as_ref().map(|s| s.seek(ms)),
@@ -1340,18 +2362,23 @@ impl App {
                 self.now.state = PlayState::Loading;
             }
             PlayerEvent::Playing(s, pos) if mine(s, &self.now) => {
+                self.restored = None;
                 self.now.state = PlayState::Playing;
                 self.set_pos(pos);
                 self.fails_in_row = 0;
+                if let Some(at) = self.seek_on_start.take() {
+                    self.seek_to(at);
+                }
             }
             PlayerEvent::Paused(s, pos) if mine(s, &self.now) => {
-                if self.now.state != PlayState::Loading {
+                // A restored song isn't in the player yet, whatever the player says.
+                if self.now.state != PlayState::Loading && self.restored.is_none() {
                     self.now.state = PlayState::Paused;
                     self.set_pos(pos);
                 }
             }
             PlayerEvent::Position(s, pos) if mine(s, &self.now) => {
-                if self.now.state != PlayState::Loading {
+                if self.now.state != PlayState::Loading && self.restored.is_none() {
                     self.set_pos(pos);
                 }
             }
@@ -1387,6 +2414,7 @@ impl App {
                 }
             }
             PlayerEvent::SpotifyTrack(t) => {
+                self.restored = None;
                 if self.now.context.is_none() {
                     // Started from the Spotify app.
                     if self.now.source == Some(Source::YouTube)
@@ -1453,6 +2481,7 @@ impl App {
         if self.status.as_ref().is_some_and(|s| Instant::now() > s.until) {
             self.status = None;
         }
+        self.save_session(false);
         let track = self.current_track().cloned();
         let playing = self.now.state == PlayState::Playing;
         let pos = self.position();
@@ -1474,6 +2503,8 @@ impl App {
                 d.clear();
             }
         }
+
+        self.follow_listen(track.as_ref().filter(|_| self.now.state != PlayState::Idle), playing, pos);
 
         if let Some(t) = track.as_ref().filter(|_| self.now.state != PlayState::Idle)
             && self.liked.as_ref().is_none_or(|(id, _)| *id != t.id)
@@ -1507,12 +2538,39 @@ impl App {
         }
     }
 
+    fn follow_listen(&mut self, t: Option<&Track>, playing: bool, pos: u64) {
+        let Some(t) = t else {
+            self.listen = None;
+            return;
+        };
+        let (started, listened) = Listen::step(&mut self.listen, t, playing, pos, Instant::now());
+        if started {
+            if self.cfg.notify && !cfg!(test) {
+                crate::platform::notify(&t.title, &t.artist);
+            }
+            if let Some(lb) = &self.listenbrainz {
+                lb.playing_now(t);
+            }
+        }
+        if let (Some(at), Some(lb)) = (listened, &self.listenbrainz) {
+            lb.listened(t, at);
+        }
+    }
+
     // ------------------------------------------------------------ events --
 
     pub fn handle(&mut self, msg: AppMsg) {
         match msg {
             AppMsg::Input(Event::Key(k)) if k.kind != KeyEventKind::Release => self.on_key(k),
+            AppMsg::Input(Event::Mouse(m)) => self.on_mouse(m),
             AppMsg::Input(Event::Paste(s)) if self.settings.edit.is_some() => self.settings_paste(&s),
+            AppMsg::Input(Event::Paste(s))
+                if self.menu.as_ref().and_then(|m| m.picker.as_ref()).is_some_and(|p| p.naming.is_some()) =>
+            {
+                if let Some(name) = self.menu.as_mut().and_then(|m| m.picker.as_mut()).and_then(|p| p.naming.as_mut()) {
+                    name.push_str(s.lines().next().unwrap_or(""));
+                }
+            }
             AppMsg::Input(Event::Paste(s)) if self.search.editing => {
                 self.search.query.push_str(s.lines().next().unwrap_or(""));
             }
@@ -1520,7 +2578,88 @@ impl App {
             AppMsg::Player(e) => self.on_player(e),
             AppMsg::Media(e) => self.on_media(e),
             AppMsg::Loaded(key, r) => self.on_loaded(key, r),
+            AppMsg::OwnPlaylists(id, r) => {
+                let Some(m) = self.menu.as_mut().filter(|m| m.track.id == id) else { return };
+                match (r, &mut m.picker) {
+                    (Ok(lists), Some(p)) => p.lists = Some(lists),
+                    (Err(e), Some(_)) => {
+                        self.menu = None;
+                        self.say(Kind::Error, e);
+                    }
+                    _ => {}
+                }
+            }
+            AppMsg::Control(cmd, reply) => {
+                let answer = self.on_control(&cmd);
+                let _ = reply.send(answer.to_string());
+            }
+            AppMsg::AddedTo { song, list, made, r } => self.on_added(song, list, made, r),
+            AppMsg::InLibrary(id, r) => {
+                if let Some(m) = self.menu.as_mut().filter(|m| m.track.id == id) {
+                    // Unknown reads as not saved; choosing then saves, which is harmless.
+                    m.saved = Some(r.unwrap_or(false));
+                }
+            }
+            AppMsg::InLibrarySet(row, on, r) => self.on_library_set(row, on, r),
+            AppMsg::Copying(title, i, n) => self.say(Kind::Info, format!("Copying {title}: {i} of {n} songs")),
+            AppMsg::Copied(title, to, r) => match r {
+                Ok((n, total)) => {
+                    let text = if n == total {
+                        format!("Copied {title} to {}, all {n} songs", to.name())
+                    } else {
+                        format!("Copied {title} to {}: {n} of {total} songs; the rest weren't found", to.name())
+                    };
+                    self.say(Kind::Info, text);
+                    if self.pages.contains_key(&PageKey::Playlists(to)) {
+                        self.load(PageKey::Playlists(to));
+                    }
+                }
+                Err(e) => self.say(Kind::Error, e),
+            },
+            AppMsg::Radio(seed, r) => match r {
+                Ok(tracks) => self.start_radio(seed, tracks),
+                Err(e) => self.say(Kind::Error, e),
+            },
+            AppMsg::Links(item, r) => match r {
+                Ok(links) => self.go(item, links),
+                Err(e) => self.say(Kind::Error, e),
+            },
             AppMsg::Search(seq, src, r) => self.on_search(seq, src, r),
+            AppMsg::Removed(key, at, id, r) => match r {
+                Ok(said) => {
+                    let id_of = |r: &Row| match r {
+                        Row::Track(t) => Some(t.id.clone()),
+                        Row::Collection(c) => Some(c.id.clone()),
+                        _ => None,
+                    };
+                    if let Some(p) = self.pages.get_mut(&key) {
+                        let i = Some(at)
+                            .filter(|&i| p.rows.get(i).and_then(id_of).as_deref() == Some(id.as_str()))
+                            .or_else(|| p.rows.iter().position(|r| id_of(r).as_deref() == Some(id.as_str())));
+                        if let Some(i) = i {
+                            p.rows.remove(i);
+                            p.sel = p.sel.min(p.rows.len().saturating_sub(1));
+                        }
+                    }
+                    self.say(Kind::Ok, said);
+                }
+                Err(e) => self.say(Kind::Error, e),
+            },
+            AppMsg::Devices(r) => match r {
+                Ok(list) => {
+                    if let Some(d) = &mut self.devices {
+                        d.list = Some(list);
+                    }
+                }
+                Err(e) => {
+                    self.devices = None;
+                    self.say(Kind::Error, e);
+                }
+            },
+            AppMsg::MovedTo(name, r) => match r {
+                Ok(()) => self.say(Kind::Ok, format!("Playing on {name}")),
+                Err(e) => self.say(Kind::Error, e),
+            },
             AppMsg::Enqueue(title, r) => match r {
                 Ok(tracks) if !tracks.is_empty() => {
                     let n = tracks.len();
@@ -1586,6 +2725,7 @@ impl App {
             }
             AppMsg::StartSoloist => self.start_soloist(),
             AppMsg::StartMpv => self.start_mpv(),
+            AppMsg::Newer(v) => self.newer = v,
             AppMsg::Art(url, r) => {
                 if Some(&url) == self.art_url.as_ref()
                     && let Ok(img) = r
@@ -1602,6 +2742,32 @@ impl App {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && k.code == KeyCode::Char('c') {
             self.quit = true;
+            return;
+        }
+        // Words being typed take every key as it is.
+        let typing = self.find.is_some()
+            || self.search.editing
+            || self.settings.edit.is_some()
+            || self.menu.as_ref().and_then(|m| m.picker.as_ref()).is_some_and(|p| p.naming.is_some());
+        let k = if typing {
+            k
+        } else {
+            match self.keys.translate(k) {
+                Some(k) => k,
+                None => return,
+            }
+        };
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        if self.menu.is_some() {
+            self.menu_key(k);
+            return;
+        }
+        if self.devices.is_some() {
+            self.devices_key(k);
+            return;
+        }
+        if self.find.is_some() {
+            self.find_key(k, ctrl);
             return;
         }
         if self.help {
@@ -1688,12 +2854,29 @@ impl App {
                 self.search.query.clear();
             }
             KeyCode::Char('R') => self.reload(),
+            KeyCode::Char('f') if ctrl && !self.full => self.open_find(),
             KeyCode::Char('f') => self.toggle_like(),
             KeyCode::Char('b') => {
                 self.toggle_bars();
                 self.say(Kind::Info, if self.cfg.bars { "Bars on" } else { "Bars off" });
             }
             KeyCode::Char('v') => self.full = true,
+            KeyCode::Char('c') => self.open_devices(),
+            KeyCode::Char('y') => {
+                let row = match self.menu_song() {
+                    Some(t) => Some(Row::Track(t)),
+                    None if !self.full => self.page().and_then(|p| p.selected()).cloned(),
+                    None => None,
+                };
+                if let Some(row) = row {
+                    self.copy_link(&row);
+                }
+            }
+            KeyCode::Char('m') => match self.menu_song() {
+                Some(t) => self.menu = SongMenu::new(t),
+                None if self.full => self.say(Kind::Info, "Nothing is playing"),
+                None => self.open_thing_menu(),
+            },
             _ if self.full => {}
             KeyCode::Tab => self.step_tab(1),
             KeyCode::BackTab => self.step_tab(-1),
@@ -1706,6 +2889,100 @@ impl App {
         }
     }
 
+    pub(crate) fn on_mouse(&mut self, m: MouseEvent) {
+        if !self.cfg.mouse || self.settings.edit.is_some() {
+            return;
+        }
+        let here = ratatui::layout::Position::new(m.column, m.row);
+        let hit = self.hits.borrow().iter().rev().find(|(r, _)| r.contains(here)).cloned();
+        let naming = self.menu.as_ref().and_then(|m| m.picker.as_ref()).is_some_and(|p| p.naming.is_some());
+        let press = |code| KeyEvent::from(code);
+        match m.kind {
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                let up = m.kind == MouseEventKind::ScrollUp;
+                let step = press(if up { KeyCode::Up } else { KeyCode::Down });
+                if self.help || naming {
+                } else if self.menu.is_some() {
+                    self.menu_key(step);
+                } else if self.devices.is_some() {
+                    self.devices_key(step);
+                } else if matches!(hit, Some((_, Hit::Volume))) {
+                    self.set_volume(self.volume as i32 + if up { 5 } else { -5 });
+                } else if self.full {
+                } else if self.current_key() == &PageKey::Settings {
+                    self.settings_key(step);
+                } else {
+                    self.with_page(|p| p.move_sel(if up { -1 } else { 1 }));
+                }
+            }
+            MouseEventKind::Down(MouseButton::Left) => self.click(hit.map(|(_, h)| h), m.column),
+            _ => {}
+        }
+    }
+
+    fn click(&mut self, hit: Option<Hit>, col: u16) {
+        if self.help {
+            self.help = false;
+            return;
+        }
+        if self.menu.is_some() || self.devices.is_some() {
+            match hit {
+                // Rows are only drawn, and so only hit, while they show.
+                Some(Hit::Choice(i)) => {
+                    let enter = KeyEvent::from(KeyCode::Enter);
+                    if let Some(m) = &mut self.menu {
+                        match &mut m.picker {
+                            Some(p) => p.sel = i,
+                            None => m.sel = i,
+                        }
+                        self.menu_key(enter);
+                    } else if let Some(p) = &mut self.devices {
+                        p.sel = i;
+                        self.devices_key(enter);
+                    }
+                }
+                Some(Hit::Overlay) => {}
+                _ => {
+                    self.menu = None;
+                    self.devices = None;
+                }
+            }
+            return;
+        }
+        // A click elsewhere ends finding or typing a search, keeping what's chosen.
+        self.find = None;
+        self.search.editing = false;
+        match hit {
+            Some(Hit::Tab(tab)) => self.open_tab(tab),
+            Some(Hit::List(key)) => self.arrive(key),
+            Some(Hit::Row(i)) => {
+                let Some(p) = self.page_mut() else { return };
+                if !p.rows.get(i).is_some_and(Row::selectable) {
+                    return;
+                }
+                if p.sel == i {
+                    self.activate();
+                } else {
+                    p.sel = i;
+                }
+            }
+            Some(Hit::Setting(i)) => {
+                if self.settings.sel == i {
+                    self.settings_key(KeyEvent::from(KeyCode::Enter));
+                } else {
+                    self.settings.sel = i;
+                }
+            }
+            Some(Hit::Seek { x, w }) => {
+                let Some(d) = self.current_track().and_then(|t| t.duration_ms) else { return };
+                let at = (col.saturating_sub(x) as f64 + 0.5) / w.max(1) as f64;
+                self.seek_to((d as f64 * at.clamp(0.0, 1.0)) as u64);
+            }
+            Some(Hit::PlayPause) => self.toggle(),
+            _ => {}
+        }
+    }
+
     fn list_key(&mut self, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let half = (self.list_h / 2).max(1) as isize;
@@ -1713,7 +2990,10 @@ impl App {
         if self.current_key() == &PageKey::Settings && self.settings_key(k) {
             return;
         }
+        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         match k.code {
+            KeyCode::Up if shift && is_queue => self.shift_selected(true),
+            KeyCode::Down if shift && is_queue => self.shift_selected(false),
             KeyCode::Char('j') | KeyCode::Down => self.with_page(|p| p.move_sel(1)),
             KeyCode::Char('k') | KeyCode::Up => {
                 let at_top = self.page().is_none_or(|p| p.sel <= p.first_selectable());
@@ -1741,7 +3021,92 @@ impl App {
             KeyCode::Esc | KeyCode::Backspace => self.back(),
             KeyCode::Char('a') => self.add_selected(),
             KeyCode::Char('d') | KeyCode::Delete if is_queue => self.remove_selected(),
+            KeyCode::Char('d') | KeyCode::Delete => self.remove_from_list(),
+            KeyCode::Char('K') if is_queue => self.shift_selected(true),
+            KeyCode::Char('J') if is_queue => self.shift_selected(false),
             _ => {}
+        }
+    }
+
+    fn open_find(&mut self) {
+        let key = self.current_key().clone();
+        if matches!(key, PageKey::Settings) {
+            return;
+        }
+        let Some(p) = self.pages.get(&key).filter(|p| !p.rows.is_empty()) else { return };
+        self.find = Some(Find { query: String::new(), key, was: p.sel });
+    }
+
+    fn find_key(&mut self, k: KeyEvent, ctrl: bool) {
+        let Some(f) = self.find.as_mut() else { return };
+        match k.code {
+            KeyCode::Esc => {
+                let (key, was) = (f.key.clone(), f.was);
+                self.find = None;
+                if let Some(p) = self.pages.get_mut(&key) {
+                    p.sel = was.min(p.rows.len().saturating_sub(1));
+                }
+            }
+            KeyCode::Enter => self.find = None,
+            KeyCode::Char('f') | KeyCode::Char('n') if ctrl => self.find_step(1),
+            KeyCode::Char('p') if ctrl => self.find_step(-1),
+            KeyCode::Down => self.find_step(1),
+            KeyCode::Up => self.find_step(-1),
+            KeyCode::Char('u') | KeyCode::Char('w') if ctrl => {
+                f.query.clear();
+                self.find_from_start();
+            }
+            KeyCode::Backspace => {
+                f.query.pop();
+                self.find_from_start();
+            }
+            KeyCode::Char(c) if !ctrl => {
+                f.query.push(c);
+                self.find_from_start();
+            }
+            _ => {}
+        }
+    }
+
+    /// The rows matching what's typed, in order. Every word has to match.
+    pub fn find_matches(&self) -> Vec<usize> {
+        let Some(f) = &self.find else { return Vec::new() };
+        let words: Vec<String> = f.query.to_lowercase().split_whitespace().map(str::to_string).collect();
+        if words.is_empty() {
+            return Vec::new();
+        }
+        let Some(p) = self.pages.get(&f.key) else { return Vec::new() };
+        p.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| findable(r).is_some_and(|s| words.iter().all(|w| s.contains(w.as_str()))))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// The first match at or after where the find started, going round to the top.
+    fn find_from_start(&mut self) {
+        let Some(f) = &self.find else { return };
+        let (key, was) = (f.key.clone(), f.was);
+        let m = self.find_matches();
+        let to = m.iter().find(|&&i| i >= was).or(m.first()).copied().unwrap_or(was);
+        if let Some(p) = self.pages.get_mut(&key) {
+            p.sel = to;
+        }
+    }
+
+    fn find_step(&mut self, dir: i32) {
+        let Some(f) = &self.find else { return };
+        let key = f.key.clone();
+        let m = self.find_matches();
+        let Some(p) = self.pages.get_mut(&key) else { return };
+        let to = if dir > 0 {
+            m.iter().find(|&&i| i > p.sel).or(m.first())
+        } else {
+            m.iter().rev().find(|&&i| i < p.sel).or(m.last())
+        };
+        if let Some(&i) = to {
+            p.sel = i;
         }
     }
 
@@ -1821,6 +3186,8 @@ impl App {
                 self.played_from_page();
             }
             Row::Collection(c) => self.open_collection(c),
+            Row::Artist(a) => self.open_artist(a),
+            Row::Category(c) => self.open_category(c),
             Row::PlayContext(c) => self.play_context(&c),
             _ => {}
         }
@@ -1868,6 +3235,167 @@ impl App {
         }
     }
 
+    fn copy_link(&mut self, row: &Row) {
+        let Some(link) = row.link() else { return };
+        let name = match row {
+            Row::Track(t) => t.title.clone(),
+            Row::Collection(c) | Row::PlayContext(c) => c.title.clone(),
+            Row::Artist(a) => a.name.clone(),
+            Row::Category(c) => c.title.clone(),
+            _ => String::new(),
+        };
+        // The test build mustn't touch the clipboard.
+        let copied = if cfg!(test) { Ok(()) } else { crate::platform::copy(&link) };
+        match copied {
+            Ok(()) => self.say(Kind::Ok, format!("Copied the link to {name}")),
+            Err(e) => self.say(Kind::Error, format!("Couldn't copy the link: {}", first_line(&e))),
+        }
+    }
+
+    fn open_devices(&mut self) {
+        let Some(sp) = self.sp.clone() else {
+            self.say(Kind::Info, "Sign in to Spotify to play on your other devices.");
+            return;
+        };
+        self.devices = Some(DevicePicker { list: None, sel: 0 });
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let _ = tx.send(AppMsg::Devices(sp.devices().await.map_err(|e| first_line(&e))));
+        });
+    }
+
+    fn devices_key(&mut self, k: KeyEvent) {
+        let Some(p) = &mut self.devices else { return };
+        let n = p.list.as_ref().map_or(0, Vec::len);
+        match k.code {
+            KeyCode::Char('j') | KeyCode::Down => p.sel = (p.sel + 1).min(n.saturating_sub(1)),
+            KeyCode::Char('k') | KeyCode::Up => p.sel = p.sel.saturating_sub(1),
+            KeyCode::Enter => {
+                let chosen = p.list.as_ref().and_then(|l| l.get(p.sel).cloned());
+                let from = p.list.as_ref().and_then(|l| l.iter().find(|d| d.playing)).map(|d| d.id.clone());
+                self.devices = None;
+                if let Some(d) = chosen {
+                    self.play_on(d, from);
+                }
+            }
+            KeyCode::Esc | KeyCode::Char('c') => self.devices = None,
+            KeyCode::Char('q') => self.quit = true,
+            _ => {}
+        }
+    }
+
+    /// This hum is Soloist, which takes over by itself; any other device is asked through Spotify.
+    fn play_on(&mut self, d: Device, from: Option<String>) {
+        let here = d.name == self.cfg.spotify.device_name;
+        if here && let Some(s) = &self.soloist {
+            if let Some(m) = &self.mpv {
+                m.stop();
+            }
+            s.activate();
+            self.say(Kind::Ok, "Playing here");
+            return;
+        }
+        if d.playing {
+            self.say(Kind::Info, format!("{} is playing already", d.name));
+            return;
+        }
+        let Some(sp) = self.sp.clone() else { return };
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let r = sp.play_on(&d.id, from.as_deref()).await.map_err(|e| first_line(&e));
+            let _ = tx.send(AppMsg::MovedTo(d.name, r));
+        });
+    }
+
+    fn shift_selected(&mut self, up: bool) {
+        if self.now.context.is_some() {
+            self.say(Kind::Info, "Spotify is running this list, so its order can't change here.");
+            return;
+        }
+        let Some(sel) = self.pages.get(&PageKey::Queue).map(|p| p.sel) else { return };
+        if let Some(to) = self.queue.shift(sel, up) {
+            self.sync_queue_page();
+            self.with_page(|p| p.sel = to);
+        }
+    }
+
+    /// `d` outside the queue: unlike a liked song, take a song out of your own playlist, or
+    /// delete your own playlist. Each changes the account, so it takes a second press.
+    fn remove_from_list(&mut self) {
+        let key = self.current_key().clone();
+        let Some(page) = self.pages.get(&key) else { return };
+        let sel = page.sel;
+        let Some(row) = page.selected().cloned() else { return };
+        let list = page.collection.clone().filter(|c| c.mine && c.kind == CollectionKind::Playlist);
+        enum Takes {
+            Unlike(Track),
+            OutOf(Collection, Track, usize),
+            Delete(Collection),
+        }
+        let what = match (&key, row) {
+            (PageKey::Liked(_), Row::Track(t)) => Takes::Unlike(t),
+            (PageKey::Playlists(_), Row::Collection(c)) if c.mine && c.kind == CollectionKind::Playlist => {
+                Takes::Delete(c)
+            }
+            (_, Row::Track(t)) if list.is_some() => {
+                // Which appearance of the song this is, for a playlist that holds it twice.
+                let nth = page.rows[..sel].iter().filter(|r| matches!(r, Row::Track(o) if o.id == t.id)).count();
+                Takes::OutOf(list.unwrap(), t, nth)
+            }
+            _ => {
+                let d = crate::keys::shown("d");
+                self.say(
+                    Kind::Info,
+                    format!("{d} takes songs out of the queue, your liked songs and your own playlists."),
+                );
+                return;
+            }
+        };
+        let again = self.removing.take().is_some_and(|(k, s, at)| k == key && s == sel && at.elapsed().as_secs() < 5);
+        if !again {
+            self.removing = Some((key, sel, Instant::now()));
+            let d = crate::keys::shown("d");
+            let ask = match &what {
+                Takes::Unlike(t) => format!("Press {d} again to unlike {}.", t.title),
+                Takes::OutOf(c, t, _) => format!("Press {d} again to take {} out of {}.", t.title, c.title),
+                Takes::Delete(c) if c.source == Source::Spotify => {
+                    format!("Press {d} again to delete {} from your Spotify library.", c.title)
+                }
+                Takes::Delete(c) => format!("Press {d} again to delete {} from YouTube Music.", c.title),
+            };
+            self.say(Kind::Warn, ask);
+            return;
+        }
+        let src = match &what {
+            Takes::Unlike(t) | Takes::OutOf(_, t, _) => t.source,
+            Takes::Delete(c) => c.source,
+        };
+        let Some(client) = self.client(src) else { return };
+        let tx = self.tx.clone();
+        if let Takes::Unlike(t) = &what
+            && self.liked.as_ref().is_some_and(|(id, _)| *id == t.id)
+        {
+            self.liked = Some((t.id.clone(), Some(false)));
+        }
+        tokio::spawn(async move {
+            let (id, r) = match what {
+                Takes::Unlike(t) => {
+                    let r = client.set_liked(&t.id, false).await.map(|()| format!("Unliked {}", t.title));
+                    (t.id, r)
+                }
+                Takes::OutOf(c, t, nth) => {
+                    let r = client.remove_from_playlist(&c.id, &t.id, nth).await;
+                    (t.id, r.map(|()| format!("Took {} out of {}", t.title, c.title)))
+                }
+                Takes::Delete(c) => {
+                    let r = client.delete_playlist(&c.id).await.map(|()| format!("Deleted {}", c.title));
+                    (c.id, r)
+                }
+            };
+            let _ = tx.send(AppMsg::Removed(key, sel, id, r.map_err(|e| first_line(&e))));
+        });
+    }
+
     fn remove_selected(&mut self) {
         if self.now.context.is_some() {
             self.say(Kind::Info, "Spotify is running this list, so its songs can't be removed here.");
@@ -1910,7 +3438,58 @@ fn context_rows(c: Collection, why: &str) -> Vec<Row> {
     vec![Row::Note(why.to_string()), Row::Note(String::new()), Row::PlayContext(c)]
 }
 
-async fn fetch(key: &PageKey, client: Client, coll: Option<Collection>) -> Result<Vec<Row>, PageError> {
+async fn fetch(
+    key: &PageKey,
+    client: Client,
+    coll: Option<Collection>,
+) -> Result<(Vec<Row>, Option<String>), PageError> {
+    if let PageKey::Artist(_, id) = key {
+        let a = client.artist(id).await.map_err(|e| PageError { title: first_line(&e), command: None })?;
+        let name = a.name.clone();
+        return Ok((artist_rows(a), Some(name)));
+    }
+    if let PageKey::Category(_, id) = key {
+        let shelves = client.category(id).await.map_err(|e| PageError { title: first_line(&e), command: None })?;
+        let mut rows = Vec::new();
+        for (title, shelf) in shelves {
+            if !rows.is_empty() {
+                rows.push(Row::Note(String::new()));
+            }
+            rows.push(Row::Header(title));
+            rows.extend(shelf);
+        }
+        if rows.is_empty() {
+            rows.push(Row::Note("The service has nothing here right now.".into()));
+        }
+        return Ok((rows, None));
+    }
+    fetch_rows(key, client, coll).await.map(|rows| (rows, None))
+}
+
+/// An artist's songs, then each of the service's shelves under its own heading.
+pub(crate) fn artist_rows(a: ArtistPage) -> Vec<Row> {
+    let mut rows = Vec::new();
+    if !a.songs.is_empty() {
+        rows.push(Row::Header("Songs".into()));
+        rows.extend(a.songs.into_iter().map(Row::Track));
+    }
+    if let Some(all) = a.all_songs {
+        rows.push(Row::Collection(all));
+    }
+    for (title, shelf) in a.shelves {
+        if !rows.is_empty() {
+            rows.push(Row::Note(String::new()));
+        }
+        rows.push(Row::Header(title));
+        rows.extend(shelf);
+    }
+    if rows.is_empty() {
+        rows.push(Row::Note("The service has nothing here for this artist.".into()));
+    }
+    rows
+}
+
+async fn fetch_rows(key: &PageKey, client: Client, coll: Option<Collection>) -> Result<Vec<Row>, PageError> {
     let fail = |e: anyhow::Error| PageError { title: first_line(&e), command: None };
     let tracks_or_note = |t: Vec<Track>, note: &str| {
         if t.is_empty() { vec![Row::Note(note.into())] } else { t.into_iter().map(Row::Track).collect() }
@@ -1935,6 +3514,7 @@ async fn fetch(key: &PageKey, client: Client, coll: Option<Collection>) -> Resul
         PageKey::Liked(_) => Ok(tracks_or_note(client.liked().await.map_err(fail)?, "No liked songs yet.")),
         PageKey::Playlists(_) => Ok(colls_or_note(client.playlists().await.map_err(fail)?, "No playlists yet.")),
         PageKey::Albums(_) => Ok(colls_or_note(client.albums().await.map_err(fail)?, "No saved albums yet.")),
+        PageKey::Browse(_) => client.browse().await.map_err(fail),
         PageKey::Collection(..) => {
             let Some(c) = coll else { return Ok(Vec::new()) };
             if c.spotify_uri.as_deref() == Some(crate::spotify::DJ) {
@@ -1959,7 +3539,12 @@ async fn fetch(key: &PageKey, client: Client, coll: Option<Collection>) -> Resul
             }
             Ok(tracks_or_note(tracks, "This is empty."))
         }
-        PageKey::Home | PageKey::Queue | PageKey::Search | PageKey::Settings => Ok(Vec::new()),
+        PageKey::Home
+        | PageKey::Queue
+        | PageKey::Search
+        | PageKey::Settings
+        | PageKey::Artist(..)
+        | PageKey::Category(..) => Ok(Vec::new()),
     }
 }
 
@@ -2058,8 +3643,13 @@ pub async fn run(
     mut rx: mpsc::UnboundedReceiver<AppMsg>,
 ) -> Result<()> {
     let _ = config::data_dir();
-    let mut app = App::new(cfg, theme, auto_light, picker, tx);
+    let control = crate::platform::ControlListener::bind().await.ok();
+    let owns_control = control.is_some();
+    let mut app = App::new(cfg, theme, auto_light, picker, tx.clone());
     app.start();
+    if let Some(l) = control {
+        crate::control::serve(l, tx);
+    }
     loop {
         app.sync();
         terminal.draw(|f| crate::ui::draw(f, &mut app))?;
@@ -2080,6 +3670,10 @@ pub async fn run(
         if app.quit {
             break;
         }
+    }
+    app.save_session(true);
+    if owns_control {
+        crate::platform::release_control();
     }
     if app.volume != app.cfg.volume {
         let _ = config::save(&["volume"], app.volume as i64);
