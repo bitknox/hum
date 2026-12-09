@@ -113,6 +113,12 @@ fn home() -> PathBuf {
 }
 
 pub fn config_dir() -> PathBuf {
+    // Tests change settings too: each gets a folder of its own, never the real config.
+    if cfg!(test) {
+        let thread: String =
+            format!("{:?}", std::thread::current().id()).chars().filter(|c| c.is_ascii_digit()).collect();
+        return std::env::temp_dir().join(format!("hum-test-{}-{thread}", std::process::id()));
+    }
     crate::platform::config_dir()
 }
 
@@ -162,10 +168,6 @@ pub fn soloist_cache_dir() -> PathBuf {
 /// included) as it is. `path` is the table path, e.g. ["spotify", "device_name"].
 pub fn save(path: &[&str], value: impl Into<toml_edit::Value>) -> Result<()> {
     let file = config_path();
-    // Tests change settings too, and must never write over the real config.
-    if cfg!(test) && !file.starts_with(std::env::temp_dir()) {
-        return Ok(());
-    }
     let text = std::fs::read_to_string(&file).unwrap_or_else(|_| EXAMPLE_CONFIG.to_string());
     let mut doc: toml_edit::DocumentMut = text.parse().with_context(|| format!("reading {}", file.display()))?;
     let (last, tables) = path.split_last().context("empty config path")?;
@@ -245,9 +247,8 @@ device_name = "hum"
 mod tests {
     #[test]
     fn save_keeps_comments_and_adds_missing_keys() {
-        let dir = std::env::temp_dir().join(format!("hum-cfg-test-{}", std::process::id()));
-        // SAFETY: tests in this module are the only ones touching this variable.
-        unsafe { std::env::set_var("XDG_CONFIG_HOME", &dir) };
+        let dir = super::config_dir();
+        assert!(dir.starts_with(std::env::temp_dir()));
         let _ = std::fs::remove_dir_all(&dir);
         super::save(&["spotify", "device_name"], "abc123").unwrap();
         super::save(&["theme"], "dark").unwrap();
