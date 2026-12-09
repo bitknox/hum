@@ -378,7 +378,7 @@ fn song_menu(buf: &mut Buffer, r: Rect, app: &App) -> Option<Position> {
         return list_picker(buf, r, app, p);
     }
     pane(buf, r, t, Some(&m.track.title), None, true);
-    let dx = r.x + 3 + m.items.iter().map(|i| width(i.label())).max().unwrap_or(0) + 3;
+    let dx = r.x + 3 + m.items.iter().map(|i| width(m.label(*i))).max().unwrap_or(0) + 3;
     for (i, item) in m.items.iter().enumerate() {
         let y = r.y + 2 + i as u16;
         let hot = i == m.sel;
@@ -386,7 +386,7 @@ fn song_menu(buf: &mut Buffer, r: Rect, app: &App) -> Option<Position> {
         if hot {
             put(buf, r.x + 1, y, "▌", end, t.of(t.accent));
         }
-        put(buf, r.x + 3, y, item.label(), end, if hot { t.bold(t.accent) } else { t.of(t.fg) });
+        put(buf, r.x + 3, y, m.label(*item), end, if hot { t.bold(t.accent) } else { t.of(t.fg) });
         put(buf, dx, y, &trunc(m.detail(*item), end.saturating_sub(dx)), end, t.dim());
     }
     hints(buf, end, r.bottom() - 2, &[("enter", "go"), ("esc", "close")], t);

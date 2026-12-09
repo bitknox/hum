@@ -7,6 +7,7 @@ mod control;
 mod discord;
 mod keys;
 mod lrclib;
+mod matching;
 mod media;
 mod model;
 mod platform;
@@ -99,6 +100,14 @@ fn main() {
             }
             Ok(())
         }
+        ["__ytraw", "--signed-in", endpoint, body, file] => block(async {
+            // The same, signed in. The answer can name the account; it stays in the file.
+            let cfg = config::Config::load()?;
+            let yt = youtube::YouTube::new(&cfg.cookies_path())?;
+            let v = yt.raw_signed_in(endpoint, serde_json::from_str(body)?).await?;
+            std::fs::write(file, serde_json::to_string_pretty(&v)?)?;
+            Ok(())
+        }),
         ["__ytraw", endpoint, body, file] => block(async {
             // One raw YouTube Music answer, asked signed out, to a file. Prints nothing from it.
             let cfg = config::Config::load()?;
@@ -206,6 +215,10 @@ fn main() {
             let after = sp.playlists().await?;
             println!("still listed after removing: {}", after.iter().any(|c| c.id == list.id));
             Ok(())
+        }),
+        ["__library_test", source] => block(async {
+            let src = if *source == "spotify" { model::Source::Spotify } else { model::Source::YouTube };
+            app::library_test(&config::Config::load()?, src).await
         }),
         ["__artist", source, id] => block(async {
             // An artist's page as each service sends it, and a song's links. Reads only.

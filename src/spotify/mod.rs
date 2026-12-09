@@ -346,6 +346,68 @@ impl Spotify {
         Ok(true)
     }
 
+    /// Adds songs to the end of a playlist in one change.
+    pub async fn add_many(&self, id: &str, uris: &[String]) -> Result<()> {
+        let (revision, _) = self.playlist_items(id).await?;
+        let me = self.s().await?.username();
+        let ops = uris.iter().map(|u| add_op(u, &me, false)).collect();
+        let list = librespot_core::SpotifyId::from_base62(id).map_err(err)?;
+        let changes = self.changes(revision, ops);
+        self.s().await?.spclient().post_playlist_changes(&list, &changes).await.map_err(err)?;
+        Ok(())
+    }
+
+    /// Whether the account follows the artist.
+    pub async fn follows(&self, id: &str) -> Result<bool> {
+        let s = self.s().await?;
+        let found =
+            s.spclient().collection_contains("artist", &[&format!("spotify:artist:{id}")]).await.map_err(err)?;
+        Ok(found.first().copied().unwrap_or(false))
+    }
+
+    pub async fn set_following(&self, id: &str, on: bool) -> Result<()> {
+        self.write("artist", &format!("spotify:artist:{id}"), on).await
+    }
+
+    /// Whether the album is in the account's library.
+    pub async fn album_saved(&self, id: &str) -> Result<bool> {
+        let s = self.s().await?;
+        let found =
+            s.spclient().collection_contains("collection", &[&format!("spotify:album:{id}")]).await.map_err(err)?;
+        Ok(found.first().copied().unwrap_or(false))
+    }
+
+    /// Saves an album or someone else's playlist to the library, or takes it out.
+    pub async fn set_saved(&self, c: &Collection, on: bool) -> Result<()> {
+        match c.kind {
+            CollectionKind::Album => self.write("collection", &format!("spotify:album:{}", c.id), on).await,
+            CollectionKind::Playlist if on => {
+                let s = self.s().await?;
+                let bytes = s.spclient().get_rootlist(0, Some(1)).await.map_err(err)?;
+                let rootlist = SelectedListContent::parse_from_bytes(&bytes)?;
+                let save =
+                    self.changes(rootlist.revision().to_vec(), vec![save_op(&format!("spotify:playlist:{}", c.id))]);
+                s.spclient().post_rootlist_changes(&save).await.map_err(err)?;
+                Ok(())
+            }
+            CollectionKind::Playlist => self.drop_playlist(&c.id).await,
+        }
+    }
+
+    /// Puts an item in one of the account's collections ("collection" for songs and albums,
+    /// "artist" for followed artists), or takes it out.
+    async fn write(&self, set: &str, uri: &str, on: bool) -> Result<()> {
+        let s = self.s().await?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let item = librespot_protocol::collection2v2::CollectionItem {
+            uri: uri.to_string(),
+            added_at: now as i32,
+            is_removed: !on,
+            ..Default::default()
+        };
+        s.spclient().write_collection(set, vec![item]).await.map_err(err)
+    }
+
     /// The account's Spotify Connect devices, the playing one first.
     pub async fn devices(&self) -> Result<Vec<Device>> {
         let s = self.s().await?;
@@ -603,15 +665,7 @@ impl Spotify {
 
     /// Add the song to Liked Songs, or take it out, the way the heart in Spotify's apps does.
     pub async fn set_liked(&self, uri: &str, like: bool) -> Result<()> {
-        let s = self.s().await?;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let item = librespot_protocol::collection2v2::CollectionItem {
-            uri: uri.to_string(),
-            added_at: now as i32,
-            is_removed: !like,
-            ..Default::default()
-        };
-        s.spclient().write_collection("collection", vec![item]).await.map_err(err)
+        self.write("collection", uri, like).await
     }
 
     pub async fn lyrics(&self, uri: &str) -> Result<Option<Lyrics>> {

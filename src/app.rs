@@ -275,6 +275,12 @@ pub enum AppMsg {
     StartMpv,
     /// The latest stable hum, when it is newer than this one.
     Newer(Option<String>),
+    /// Whether the menu's album, playlist or artist is in the library, by the menu's id.
+    InLibrary(String, Result<bool, String>),
+    InLibrarySet(Row, bool, Result<(), String>),
+    /// A list being copied: its title, songs looked for, of how many.
+    Copying(String, usize, usize),
+    Copied(String, Source, Result<(usize, usize), String>),
 }
 
 #[derive(Clone)]
@@ -394,6 +400,117 @@ impl Client {
             Client::Sp(c) => c.links(id).await,
         }
     }
+    async fn add_many(&self, list: &str, ids: &[String]) -> Result<()> {
+        match self {
+            Client::Yt(c) => c.add_many(list, ids).await,
+            Client::Sp(c) => c.add_many(list, ids).await,
+        }
+    }
+    /// Whether the album or playlist is in the library, or the artist followed.
+    async fn in_library(&self, row: &Row) -> Result<bool> {
+        match (self, row) {
+            (Client::Yt(c), Row::Artist(a)) => c.follows(&a.id).await,
+            (Client::Sp(c), Row::Artist(a)) => c.follows(&a.id).await,
+            (Client::Sp(c), Row::Collection(x)) if x.kind == CollectionKind::Album => c.album_saved(&x.id).await,
+            (_, Row::Collection(x)) => {
+                let lists = match x.kind {
+                    CollectionKind::Album => self.albums().await?,
+                    CollectionKind::Playlist => self.playlists().await?,
+                };
+                Ok(lists.iter().any(|l| l.id == x.id))
+            }
+            _ => Ok(false),
+        }
+    }
+    async fn set_in_library(&self, row: &Row, on: bool) -> Result<()> {
+        match (self, row) {
+            (Client::Yt(c), Row::Artist(a)) => c.set_following(&a.id, on).await,
+            (Client::Sp(c), Row::Artist(a)) => c.set_following(&a.id, on).await,
+            (Client::Yt(c), Row::Collection(x)) => c.set_saved(x, on).await,
+            (Client::Sp(c), Row::Collection(x)) => c.set_saved(x, on).await,
+            _ => anyhow::bail!("Only albums, playlists and artists go in the library"),
+        }
+    }
+}
+
+/// `hum __library_test <source>`: flips Portishead and Dummy in the library and back, and copies
+/// Dummy from the other service as a playlist, then takes that playlist away. Prints names and
+/// states only.
+pub async fn library_test(cfg: &Config, source: Source) -> Result<()> {
+    use anyhow::Context;
+    let yt = || Ok::<_, anyhow::Error>(Client::Yt(Arc::new(YouTube::new(&cfg.cookies_path())?)));
+    let sp = || async { Ok::<_, anyhow::Error>(Client::Sp(Arc::new(Spotify::connect().await?))) };
+    let (client, other) = match source {
+        Source::YouTube => (yt()?, sp().await?),
+        Source::Spotify => (sp().await?, yt()?),
+    };
+    let (tracks, _) = client.search("Portishead Glory Box").await?;
+    let t = tracks.iter().find(|t| t.artist.contains("Portishead")).context("no Glory Box")?;
+    let links = client.links(&t.id).await?;
+    for row in [links.artist.map(Row::Artist), links.album.clone().map(Row::Collection)].into_iter().flatten() {
+        let name = match &row {
+            Row::Artist(a) => a.name.clone(),
+            Row::Collection(c) => c.title.clone(),
+            _ => continue,
+        };
+        let was = client.in_library(&row).await?;
+        client.set_in_library(&row, !was).await?;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let flipped = client.in_library(&row).await?;
+        client.set_in_library(&row, was).await?;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let back = client.in_library(&row).await?;
+        println!("{name}: was {was}, flipped {flipped}, back {back}");
+    }
+    // The album, copied the other way: from `other` into this service.
+    let (_, albums) = other.search("Portishead Dummy").await?;
+    let album = albums.iter().find(|c| c.kind == CollectionKind::Album).context("no Dummy album")?.clone();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (made, n, total) = copy_list(other, client.clone(), &album, &tx).await?;
+    println!("copied {}: {n} of {total}", album.title);
+    let songs = client.tracks(&made).await?;
+    println!("the copy holds {} songs", songs.len());
+    client.delete_playlist(&made.id).await?;
+    println!("copy taken away");
+    Ok(())
+}
+
+/// Copies a list's songs to a new playlist on the other service, as far as they're found
+/// there. Returns how many were found, of how many.
+async fn copy_list(
+    from: Client,
+    to: Client,
+    c: &Collection,
+    tx: &UnboundedSender<AppMsg>,
+) -> Result<(Collection, usize, usize)> {
+    use futures::StreamExt;
+    let tracks = from.tracks(c).await?;
+    let total = tracks.len();
+    // A few searches at a time, in order, so the copy keeps the list's order.
+    let mut found = futures::stream::iter(tracks.into_iter().map(|t| {
+        let to = to.clone();
+        async move {
+            let (songs, _) = to.search(&crate::matching::query(&t)).await.ok()?;
+            crate::matching::best(&t, &songs).map(|m| m.id.clone())
+        }
+    }))
+    .buffered(4)
+    .enumerate();
+    let mut ids: Vec<String> = Vec::new();
+    while let Some((i, id)) = found.next().await {
+        let _ = tx.send(AppMsg::Copying(c.title.clone(), i + 1, total));
+        if let Some(id) = id.filter(|id| !ids.contains(id)) {
+            ids.push(id);
+        }
+    }
+    let Some((first, rest)) = ids.split_first() else {
+        anyhow::bail!("None of {}'s songs turned up", c.title);
+    };
+    let list = to.new_playlist(&c.title, first).await?;
+    if !rest.is_empty() {
+        to.add_many(&list.id, rest).await?;
+    }
+    Ok((list, ids.len(), total))
 }
 
 /// What `m` offers for a song.
@@ -404,6 +521,11 @@ pub enum MenuItem {
     Radio,
     Playlist,
     Link,
+    /// An album or playlist into the library, or out.
+    Save,
+    Follow,
+    /// A list's songs to a new playlist on the other service.
+    CopyTo(Source),
 }
 
 impl MenuItem {
@@ -414,6 +536,10 @@ impl MenuItem {
             MenuItem::Radio => "Start radio",
             MenuItem::Playlist => "Add to a playlist",
             MenuItem::Link => "Copy the link",
+            MenuItem::Save => "Save to your library",
+            MenuItem::Follow => "Follow",
+            MenuItem::CopyTo(Source::Spotify) => "Copy to Spotify",
+            MenuItem::CopyTo(Source::YouTube) => "Copy to YouTube Music",
         }
     }
 }
@@ -425,6 +551,10 @@ pub struct SongMenu {
     pub sel: usize,
     /// After "Add to a playlist": the playlists to choose from.
     pub picker: Option<ListPicker>,
+    /// The album, playlist or artist the menu is about, when it isn't a song.
+    pub thing: Option<Row>,
+    /// Whether that is in the library already; None until the service says.
+    pub saved: Option<bool>,
 }
 
 /// Finding in the list on screen: what's typed, and where the selection was before.
@@ -497,7 +627,34 @@ impl SongMenu {
         items.push(MenuItem::Radio);
         items.push(MenuItem::Playlist);
         items.push(MenuItem::Link);
-        Some(Self { track, items, sel: 0, picker: None })
+        Some(Self { track, items, sel: 0, picker: None, thing: None, saved: None })
+    }
+
+    /// The menu for an album, a playlist or an artist. `other` is the other service, when it's
+    /// connected, for copying a list there.
+    fn of(row: Row, other: Option<Source>) -> Option<Self> {
+        let (source, title, mut items) = match &row {
+            Row::Collection(c) => {
+                // Your own playlists are in the library already; d deletes them.
+                let mut items = if c.mine { vec![] } else { vec![MenuItem::Save] };
+                items.extend(other.map(MenuItem::CopyTo));
+                (c.source, c.title.clone(), items)
+            }
+            Row::Artist(a) => (a.source, a.name.clone(), vec![MenuItem::Follow]),
+            _ => return None,
+        };
+        items.push(MenuItem::Link);
+        let id = format!("menu:{}", row.link().unwrap_or_default());
+        let track = Track { source, title, id, ..Default::default() };
+        Some(Self { track, items, sel: 0, picker: None, thing: Some(row), saved: None })
+    }
+
+    pub fn label(&self, item: MenuItem) -> &'static str {
+        match (item, self.saved) {
+            (MenuItem::Save, Some(true)) => "Remove from your library",
+            (MenuItem::Follow, Some(true)) => "Stop following",
+            _ => item.label(),
+        }
     }
 
     /// What the item leads to, to show beside it.
@@ -507,6 +664,9 @@ impl SongMenu {
             MenuItem::Album => &self.track.album,
             MenuItem::Radio => "songs like this one",
             MenuItem::Playlist => self.track.source.name(),
+            MenuItem::Save | MenuItem::Follow if self.saved.is_none() => "",
+            MenuItem::Save | MenuItem::Follow => self.track.source.name(),
+            MenuItem::CopyTo(_) => "as a new playlist",
             MenuItem::Link => match self.track.source {
                 Source::YouTube => "music.youtube.com",
                 Source::Spotify => "open.spotify.com",
@@ -1197,6 +1357,18 @@ impl App {
         }
         let Some(m) = self.menu.take() else { return };
         let Some(&item) = m.items.get(m.sel) else { return };
+        if let Some(row) = m.thing {
+            match item {
+                MenuItem::Save | MenuItem::Follow => self.set_in_library(row, !m.saved.unwrap_or(false)),
+                MenuItem::CopyTo(to) => {
+                    if let Row::Collection(c) = row {
+                        self.copy_to(c, to);
+                    }
+                }
+                _ => self.copy_link(&row),
+            }
+            return;
+        }
         if item == MenuItem::Radio {
             self.fetch_radio(m.track);
             return;
@@ -1222,6 +1394,89 @@ impl App {
         tokio::spawn(async move {
             let r = client.links(&m.track.id).await.map_err(|e| first_line(&e));
             let _ = tx.send(AppMsg::Links(item, r));
+        });
+    }
+
+    /// `m` on an album, a playlist or an artist.
+    fn open_thing_menu(&mut self) {
+        let Some(row) = self.page().and_then(|p| p.selected()).cloned() else { return };
+        let src = match &row {
+            Row::Collection(c) => c.source,
+            Row::Artist(a) => a.source,
+            _ => return,
+        };
+        let other = [Source::YouTube, Source::Spotify]
+            .into_iter()
+            .find(|s| *s != src && self.client(*s).is_some())
+            .filter(|_| matches!(row, Row::Collection(_)));
+        let Some(m) = SongMenu::of(row.clone(), other) else { return };
+        let id = m.track.id.clone();
+        self.menu = Some(m);
+        if let Some(client) = self.client(src)
+            && self
+                .menu
+                .as_ref()
+                .is_some_and(|m| m.items.iter().any(|i| matches!(i, MenuItem::Save | MenuItem::Follow)))
+        {
+            let tx = self.tx.clone();
+            tokio::spawn(async move {
+                let r = client.in_library(&row).await.map_err(|e| first_line(&e));
+                let _ = tx.send(AppMsg::InLibrary(id, r));
+            });
+        }
+    }
+
+    fn set_in_library(&mut self, row: Row, on: bool) {
+        let src = match &row {
+            Row::Collection(c) => c.source,
+            Row::Artist(a) => a.source,
+            _ => return,
+        };
+        let Some(client) = self.client(src) else {
+            self.say(Kind::Warn, format!("{} isn't connected", src.name()));
+            return;
+        };
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let r = client.set_in_library(&row, on).await.map_err(|e| first_line(&e));
+            let _ = tx.send(AppMsg::InLibrarySet(row, on, r));
+        });
+    }
+
+    fn on_library_set(&mut self, row: Row, on: bool, r: Result<(), String>) {
+        if let Err(e) = r {
+            self.say(Kind::Error, e);
+            return;
+        }
+        let text = match (&row, on) {
+            (Row::Artist(a), true) => format!("Following {}", a.name),
+            (Row::Artist(a), false) => format!("Stopped following {}", a.name),
+            (Row::Collection(c), true) => format!("Saved {} to your library", c.title),
+            (Row::Collection(c), false) => format!("Took {} out of your library", c.title),
+            _ => return,
+        };
+        self.say(Kind::Info, text);
+        if let Row::Collection(c) = row {
+            let key = match c.kind {
+                CollectionKind::Album => PageKey::Albums(c.source),
+                CollectionKind::Playlist => PageKey::Playlists(c.source),
+            };
+            if self.pages.contains_key(&key) {
+                self.load(key);
+            }
+        }
+    }
+
+    fn copy_to(&mut self, c: Collection, to: Source) {
+        let (Some(from), Some(dest)) = (self.client(c.source), self.client(to)) else {
+            self.say(Kind::Warn, format!("{} isn't connected", to.name()));
+            return;
+        };
+        self.say(Kind::Info, format!("Copying {} to {}", c.title, to.name()));
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let r = copy_list(from, dest, &c, &tx).await.map(|(_, n, total)| (n, total)).map_err(|e| first_line(&e));
+            let _ = tx.send(AppMsg::Copied(c.title, to, r));
         });
     }
 
@@ -2209,6 +2464,28 @@ impl App {
                 let _ = reply.send(answer.to_string());
             }
             AppMsg::AddedTo { song, list, made, r } => self.on_added(song, list, made, r),
+            AppMsg::InLibrary(id, r) => {
+                if let Some(m) = self.menu.as_mut().filter(|m| m.track.id == id) {
+                    // Unknown reads as not saved; choosing then saves, which is harmless.
+                    m.saved = Some(r.unwrap_or(false));
+                }
+            }
+            AppMsg::InLibrarySet(row, on, r) => self.on_library_set(row, on, r),
+            AppMsg::Copying(title, i, n) => self.say(Kind::Info, format!("Copying {title}: {i} of {n} songs")),
+            AppMsg::Copied(title, to, r) => match r {
+                Ok((n, total)) => {
+                    let text = if n == total {
+                        format!("Copied {title} to {}, all {n} songs", to.name())
+                    } else {
+                        format!("Copied {title} to {}: {n} of {total} songs; the rest weren't found", to.name())
+                    };
+                    self.say(Kind::Info, text);
+                    if self.pages.contains_key(&PageKey::Playlists(to)) {
+                        self.load(PageKey::Playlists(to));
+                    }
+                }
+                Err(e) => self.say(Kind::Error, e),
+            },
             AppMsg::Radio(seed, r) => match r {
                 Ok(tracks) => self.start_radio(seed, tracks),
                 Err(e) => self.say(Kind::Error, e),
@@ -2468,7 +2745,7 @@ impl App {
             KeyCode::Char('m') => match self.menu_song() {
                 Some(t) => self.menu = SongMenu::new(t),
                 None if self.full => self.say(Kind::Info, "Nothing is playing"),
-                None => {}
+                None => self.open_thing_menu(),
             },
             _ if self.full => {}
             KeyCode::Tab => self.step_tab(1),

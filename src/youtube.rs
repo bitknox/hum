@@ -236,6 +236,69 @@ impl YouTube {
         }
     }
 
+    /// Adds songs to the end of one of the account's playlists, in one go.
+    pub async fn add_many(&self, list_id: &str, video_ids: &[String]) -> Result<()> {
+        err_if_signed_out(self)?;
+        for chunk in video_ids.chunks(100) {
+            let actions: Vec<Value> =
+                chunk.iter().map(|id| json!({ "action": "ACTION_ADD_VIDEO", "addedVideoId": id })).collect();
+            let body = json!({ "playlistId": list_id.strip_prefix("VL").unwrap_or(list_id), "actions": actions });
+            let v = self.post("browse/edit_playlist", body, &[]).await?;
+            if v.get("status").and_then(Value::as_str) != Some("STATUS_SUCCEEDED") {
+                bail!("YouTube Music didn't add the songs");
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the account subscribes to this artist.
+    pub async fn follows(&self, channel: &str) -> Result<bool> {
+        err_if_signed_out(self)?;
+        let v = self.post("browse", json!({ "browseId": channel }), &[]).await?;
+        let mut found = Vec::new();
+        walk(&v, "subscribeButtonRenderer", &mut found);
+        Ok(found.iter().any(|b| b["subscribed"].as_bool() == Some(true)))
+    }
+
+    /// Subscribes to the artist, or stops, sending what the page's own button sends.
+    pub async fn set_following(&self, channel: &str, on: bool) -> Result<()> {
+        err_if_signed_out(self)?;
+        let page = self.post("browse", json!({ "browseId": channel }), &[]).await?;
+        let mut found = Vec::new();
+        walk(&page, if on { "subscribeEndpoint" } else { "unsubscribeEndpoint" }, &mut found);
+        let body = found.first().map(|v| (*v).clone()).unwrap_or_else(|| json!({ "channelIds": [channel] }));
+        let endpoint = if on { "subscription/subscribe" } else { "subscription/unsubscribe" };
+        self.post(endpoint, body, &[]).await?;
+        Ok(())
+    }
+
+    /// Saves an album or someone else's playlist to the library, or takes it out, as the
+    /// library button on its page does.
+    pub async fn set_saved(&self, c: &Collection, on: bool) -> Result<()> {
+        err_if_signed_out(self)?;
+        let id = match c.kind {
+            CollectionKind::Album => self.album_playlist(&c.id).await?,
+            CollectionKind::Playlist => c.id.strip_prefix("VL").unwrap_or(&c.id).to_string(),
+        };
+        let endpoint = if on { "like/like" } else { "like/removelike" };
+        self.post(endpoint, json!({ "target": { "playlistId": id } }), &[]).await?;
+        Ok(())
+    }
+
+    /// An album's playlist id (OLAK5uy_…), which its songs play from. The page links other
+    /// versions too, so it's the one most of its links name.
+    async fn album_playlist(&self, browse_id: &str) -> Result<String> {
+        let v = self.post_as("browse", json!({ "browseId": browse_id }), &[], false).await?;
+        let mut found = Vec::new();
+        walk(&v, "playlistId", &mut found);
+        let mut count: std::collections::HashMap<&str, usize> = Default::default();
+        for id in found.iter().filter_map(|v| v.as_str()).filter(|id| id.starts_with("OLAK5uy_")) {
+            *count.entry(id).or_default() += 1;
+        }
+        let id = count.into_iter().max_by_key(|(_, n)| *n).map(|(id, _)| id.to_string());
+        id.context("YouTube Music didn't say which playlist this album plays from")
+    }
+
     /// Browse: new releases and the charts, then the moods and genres.
     pub async fn browse(&self) -> Result<Vec<Row>> {
         let moods = self.post_as("browse", json!({ "browseId": "FEmusic_moods_and_genres" }), &[], false).await?;
@@ -328,6 +391,11 @@ impl YouTube {
             .find(|t| t.id == video_id)
             .context("YouTube Music didn't say who made this song")?;
         Ok(SongLinks::of(&t))
+    }
+
+    /// One raw answer, asked signed in, for `hum __ytraw --signed-in`.
+    pub async fn raw_signed_in(&self, endpoint: &str, body: Value) -> Result<Value> {
+        self.post(endpoint, body, &[]).await
     }
 
     /// One raw answer, asked signed out, for `hum __ytraw`.
