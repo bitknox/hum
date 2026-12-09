@@ -147,7 +147,10 @@ body { margin: 0; background: var(--ground); }
 
 .meter pre { font-size: 17px; line-height: 28px; }
 /* A terminal's block cursor, waiting on the next prompt. */
-.meter .cursor { display: inline-block; width: 1ch; height: 1.1em; vertical-align: -0.2em; background: var(--ink); animation: blink 1.06s step-end infinite; }
+.meter .cursor { display: inline-block; width: 1ch; height: 1.1em; vertical-align: -0.2em; background: var(--accent); animation: blink 1.06s step-end infinite; }
+/* A themed prompt: the prompt and cursor in the accent, what you type bright, the answers set back. */
+.hum-command.meter .c { color: var(--accent); }
+.meter .out { color: var(--ink-dim); }
 .meter .cursor--typing { display: none; }
 @keyframes blink { 50% { opacity: 0; } }
 
@@ -249,7 +252,53 @@ body { margin: 0; background: var(--ground); }
   .term__size.on { opacity: 1; transition: opacity 0.05s; }
 }
 
-.signin { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); max-width: 640px; padding-top: var(--space-24); }
+.cli { position: relative; display: grid; gap: var(--space-12); padding-top: var(--space-24); }
+.cli__wire { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; fill: none; stroke-linecap: round; }
+.cli__wire-base { stroke: var(--line-strong); stroke-width: 1.5; stroke-dasharray: 2 6; }
+.cli__wire-pulse { stroke: var(--accent); stroke-width: 2.5; stroke-dasharray: 0 1; }
+/* A solid dot at each end, where the wire meets the desktop and the notification. */
+.cli__wire circle { fill: var(--line-strong); stroke: none; }
+.cli .split { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); }
+/* A desktop in the navy of the panels above: a status bar along its top, the terminal a window on it.
+   Dark in both themes, as the windows are. */
+.desk { --ink: #e8ebf3; --ink-dim: #a3acc2; --accent: #82a2ec; overflow: hidden; border-radius: var(--radius-window); background: var(--deep); padding: 0 var(--space-8) var(--space-8); }
+.desk__bar {
+  display: flex; align-items: center; justify-content: flex-end; gap: var(--space-6); height: 34px;
+  margin: 0 calc(-1 * var(--space-8)) var(--space-8); padding: 0 var(--space-4);
+  background: rgba(13, 18, 26, 0.5); color: #a3acc2; white-space: nowrap;
+  font: 450 13px/1 var(--font-mono); font-variant-numeric: tabular-nums; font-variant-ligatures: none;
+}
+.desk__hum { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.desk__wave { flex: none; width: 24px; height: 8px; margin-right: var(--space-1); overflow: visible; fill: none; stroke: #82a2ec; stroke-width: 2; stroke-linecap: round; vector-effect: non-scaling-stroke; transition: transform 0.3s var(--ease-glide, ease); }
+/* Paused, the wave goes flat, as the wordmark's would. */
+.desk__hum[data-state="paused"] .desk__wave { transform: scaleY(0.08); }
+.desk__wave path { vector-effect: non-scaling-stroke; }
+.desk__song { overflow: hidden; text-overflow: ellipsis; color: #e8ebf3; }
+.desk__hum[data-state="paused"] .desk__song { color: #a3acc2; }
+.desk__win .hum-command { border: 0; border-radius: 0; background: none; }
+.cli > .split--flip { margin-top: var(--space-12); }
+/* What hum tells the system, loose on the page: the media controls, a notification over their corner. */
+.desk--out { position: relative; display: grid; justify-items: start; padding: 52px 40px 0 0; background: none; border-radius: 0; overflow: visible; font-family: var(--font-sans); }
+.desk--out .note { position: absolute; top: 0; right: 0; z-index: 1; }
+.note, .media { border-radius: 14px; background: rgba(13, 18, 26, 0.88); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.1), var(--shadow-window); }
+.note { justify-self: end; display: flex; align-items: center; gap: var(--space-3); width: min(300px, 100%); box-sizing: border-box; padding: var(--space-3); }
+.note__icon { display: grid; place-items: center; flex: none; width: 38px; height: 38px; border-radius: 9px; background: #0d121a; box-shadow: inset 0 0 0 1px #262e3e; }
+.note__icon svg { width: 24px; height: 8px; overflow: visible; fill: none; stroke: #82a2ec; stroke-width: 2; stroke-linecap: round; }
+.note__icon path, .desk__wave path { vector-effect: non-scaling-stroke; }
+.note__text, .media__text { display: grid; gap: 2px; min-width: 0; font-size: 14px; line-height: 18px; color: #a3acc2; }
+.note__text b, .media__text b { font-weight: 600; color: #e8ebf3; }
+.media {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-2) var(--space-4);
+  width: 100%; max-width: 480px; box-sizing: border-box; padding: var(--space-6); gap: var(--space-3) var(--space-6);
+}
+.media__text { font-size: 16px; line-height: 22px; }
+.media__cover { width: 128px; height: 128px; border-radius: 8px; object-fit: cover; grid-row: span 2; }
+.media__keys { display: flex; gap: var(--space-4); }
+.media__keys svg { width: 18px; height: 18px; fill: #e8ebf3; }
+.media[data-state="playing"] .media__play, .media[data-state="paused"] .media__pause { display: none; }
+.media__line { grid-column: 2 / -1; height: 3px; border-radius: 2px; background: #262e3e; overflow: hidden; }
+.media__line i { display: block; height: 100%; width: calc(var(--played, 0.02) * 100%); background: #82a2ec; }
+
 
 .footer { display: grid; gap: var(--space-8); padding-block: var(--space-24) var(--space-12); }
 .footer .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-6); }
@@ -274,6 +323,7 @@ body { margin: 0; background: var(--ground); }
    each line, and above the footer it has played out, like the wordmark's tail. */
 .divider { height: 32px; }
 .divider .hum-wave__played { height: 2px; }
+.divider .hum-wave__rest, .hero-wave .hum-wave__rest { margin-left: 0; }
 .divider svg { width: 72px; height: 24px; }
 .divider path { stroke-width: 2.5; stroke-dasharray: 140; }
 .footer .divider { margin-bottom: var(--space-4); }
@@ -358,7 +408,16 @@ body { margin: 0; background: var(--ground); }
   .np__time { order: 2; margin-top: var(--row); }
   .np__vol, .np__hints { display: none; }
   .np[data-bars="off"] .np__cover { width: calc(11 * var(--row)); height: calc(11 * var(--row)); }
-  .signin { padding-top: var(--space-16); }
+  .cli { gap: var(--space-8); padding-top: var(--space-16); }
+  .cli .split { grid-template-columns: minmax(0, 1fr); }
+  .desk { padding: 0 var(--space-3) var(--space-3); }
+  .desk--out { padding: 56px 0 0; }
+  .desk--out .note { width: min(260px, 85%); }
+  .media { padding: var(--space-4); gap: var(--space-2) var(--space-4); }
+  .media__cover { width: 80px; height: 80px; }
+  .media__text { font-size: 15px; }
+  .cli > .split--flip { margin-top: 0; }
+  .desk__bar { gap: var(--space-4); margin: 0 calc(-1 * var(--space-3)) var(--space-3); padding: 0 var(--space-3); font-size: 12px; }
 }
 
 /* ---- Motion as the page moves. ----
@@ -378,17 +437,23 @@ body { margin: 0; background: var(--ground); }
 .motion .divider .hum-wave__played { animation: fill 1s linear both paused; }
 /* The ripple draws out once its line reaches the end, and pulls back into the line before the line
    goes back, so it never hangs past a line that's shorter. */
+/* The wave draws in once its line has played out, and draws back on the way up. It rides the line's
+   tip (motion.ts), so it never comes apart from the line. */
 .motion .divider path { stroke-dashoffset: 140; transition: stroke-dashoffset 0.18s ease-in; }
 .motion .divider[data-rung] path { stroke-dashoffset: 0; transition: stroke-dashoffset 0.6s ease-out; }
 
-/* The command types out a key at a time (the script sets --n), then its output shows at once and
-   the cursor moves down to the new prompt. The cursor blinks while it waits and holds still while
-   keys come in, as a terminal's does. */
-.meter .typed { display: inline-block; vertical-align: bottom; overflow: hidden; white-space: pre; width: 38ch; }
-.motion .meter:not([data-done]) .typed { width: calc(var(--n, 0) * 1ch); }
-.motion .meter:not([data-done]) :is(.out, .prompt) { opacity: 0; }
-.motion .meter:not([data-done]) .cursor--typing { display: inline-block; }
-.motion .meter[data-in]:not([data-done]) .cursor--typing { animation: none; }
+/* Each command types out a key at a time (the script sets --n), then its output shows at once and
+   the next prompt comes. The cursor blinks while it waits and holds still while keys come in, as
+   a terminal's does. Lines to come keep their room, so nothing below moves. */
+.meter .typed { display: inline-block; vertical-align: bottom; overflow: hidden; white-space: pre; }
+/* Long output wraps, as it would in a narrow terminal. */
+.meter .out { white-space: pre-wrap; }
+.motion .meter .step:not([data-done]) .typed { width: calc(var(--n, 0) * 1ch); }
+.motion .meter .step:not([data-done]) .out { opacity: 0; }
+.motion .meter .step:not(:first-child):not([data-on]) { opacity: 0; }
+.motion .meter:not([data-done]) .prompt { opacity: 0; }
+.motion .meter .step:not([data-done]):is(:first-child, [data-on]) .cursor--typing { display: inline-block; }
+.motion .meter .step[data-keys] .cursor--typing { animation: none; }
 
 .motion .platforms-title:not([data-in]) .ln { opacity: 0; }
 .motion .platforms-title[data-in] .ln { animation: line-in 0.7s var(--ease-settle) both; }

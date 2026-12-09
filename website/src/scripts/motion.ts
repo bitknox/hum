@@ -67,7 +67,7 @@ if (document.documentElement.classList.contains("motion")) {
   addEventListener("resize", kick);
 
   // Played once, from the start, when the whole of it is on screen (or it fills the screen).
-  document.querySelectorAll<HTMLElement>(".meter, .platforms-title").forEach((el) => {
+  document.querySelectorAll<HTMLElement>(".meter, .platforms-title, .desk--out").forEach((el) => {
     const go = () => {
       el.setAttribute("data-in", "");
       if (el.matches(".meter")) typeOut(el);
@@ -86,24 +86,41 @@ if (document.documentElement.classList.contains("motion")) {
   });
 }
 
-/** Types the command a key at a time, at a person's uneven pace, then presses enter. */
+/** Types each command a key at a time, at a person's uneven pace, and presses enter. */
 function typeOut(meter: HTMLElement) {
-  const typed = meter.querySelector<HTMLElement>(".typed");
-  const text = typed?.textContent ?? "";
-  if (!typed || !text) return meter.setAttribute("data-done", "");
-  let n = 0;
-  const key = () => {
-    n += 1;
-    typed.style.setProperty("--n", String(n));
-    if (n < text.length) setTimeout(key, 35 + Math.random() * 50 + (text[n - 1] === " " ? 70 : 0));
-    else setTimeout(() => meter.setAttribute("data-done", ""), 450);
+  const steps = [...meter.querySelectorAll<HTMLElement>(".step")];
+  const run = (i: number) => {
+    const step = steps[i];
+    if (!step) return meter.setAttribute("data-done", "");
+    step.setAttribute("data-on", "");
+    const typed = step.querySelector<HTMLElement>(".typed");
+    const text = typed?.textContent ?? "";
+    let n = 0;
+    const key = () => {
+      n += 1;
+      step.setAttribute("data-keys", "");
+      typed!.style.setProperty("--n", String(n));
+      if (n < text.length) setTimeout(key, 35 + Math.random() * 50 + (text[n - 1] === " " ? 70 : 0));
+      else
+        setTimeout(() => {
+          step.setAttribute("data-done", "");
+          if (step.dataset.run) meter.dispatchEvent(new CustomEvent("run", { detail: step.dataset.run }));
+          setTimeout(() => run(i + 1), 500);
+        }, 450);
+    };
+    if (typed && text) setTimeout(key, i ? 350 : 400);
+    else run(i + 1);
   };
-  setTimeout(key, 400);
+  run(0);
 }
 
 function draw(s: Scrub) {
   for (const a of s.anims) a.currentTime = s.shown * 1000;
   if (!s.ring) return;
+  // The wave rides the tip of the played line, which is scaled from its left edge.
+  const played = s.ring.querySelector<HTMLElement>(".hum-wave__played");
+  const wave = s.ring.querySelector<SVGElement>("svg");
+  if (played && wave) wave.style.transform = `translateX(${-(1 - s.shown) * played.offsetWidth}px)`;
   if (s.shown > 0.985) s.ring.setAttribute("data-rung", "");
   else if (s.shown < 0.97) s.ring.removeAttribute("data-rung");
 }
