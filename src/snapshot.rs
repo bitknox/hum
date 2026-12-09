@@ -446,6 +446,12 @@ pub fn run(dir: &Path) -> Result<()> {
     app.help = false;
     app.demo_open(PageKey::Settings, 0);
     shot("settings-120x30", &mut app, 120, 30)?;
+    // The bottom of Settings, with a newer hum out.
+    app.newer = Some("0.3.0".into());
+    app.demo_open(PageKey::Settings, 0);
+    app.settings.sel = crate::settings::items().len() - 1;
+    shot("settings-update-120x30", &mut app, 120, 30)?;
+    app.newer = None;
     app.demo_open(PageKey::ForYou(Source::Spotify), 1);
     shot("foryou-120x30", &mut app, 120, 30)?;
     app.demo_open(PageKey::Home, 0);
@@ -845,6 +851,21 @@ mod tests {
         assert_eq!(crate::control::describe(&v), "Paused on Archangel by Burial, 1:01 of 3:58");
         // Pause on something paused changes nothing.
         assert_eq!(app.on_control("pause")["state"], "paused");
+    }
+
+    #[test]
+    fn enter_on_a_newer_version_says_how_to_update() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        app.demo_open(PageKey::Settings, 0);
+        app.settings.sel = crate::settings::items().iter().position(|i| *i == crate::settings::Item::Version).unwrap();
+        press(&mut app, KeyCode::Enter);
+        assert!(app.status.is_none(), "nothing to say when this hum is the newest");
+        app.newer = Some("9.0.0".into());
+        press(&mut app, KeyCode::Enter);
+        let said = app.status.as_ref().map(|s| s.text.clone()).unwrap_or_default();
+        assert!(said.contains(crate::update::command()), "{said}");
     }
 
     #[test]

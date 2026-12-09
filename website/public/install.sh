@@ -4,7 +4,8 @@
 #   curl -fsSL https://humtui.dev/install.sh | sh
 #
 # It puts the hum binary in ~/.local/bin (or $HUM_INSTALL_DIR), after checking the archive
-# against the checksum published beside it. With Homebrew, `brew install bitknox/tap/hum`
+# against the checksum published beside it. Run it again to update; a hum that is playing keeps
+# playing, and the new one starts next time. With Homebrew, `brew install bitknox/tap/hum`
 # installs hum and everything it plays with instead.
 
 set -eu
@@ -34,11 +35,21 @@ target="$arch-$os"
 tag=$(curl -fsSI "https://github.com/$repo/releases/latest" | tr -d '\r' | sed -n 's#^[Ll]ocation: .*/tag/##p')
 [ -n "$tag" ] || fail "couldn't find hum's latest release."
 version=${tag#v}
+
+# What's there already, as "hum 0.2.0".
+had=""
+[ -x "$dir/hum" ] && had=$("$dir/hum" --version 2>/dev/null | sed -n 's/^hum //p')
+if [ "$had" = "$version" ]; then
+  say "hum $version is already the newest, in $dir."
+  exit 0
+fi
+
 name="hum-$version-$target"
 url="https://github.com/$repo/releases/download/$tag/$name.tar.gz"
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+new="$dir/.hum-$version.$$"
+trap 'rm -rf "$tmp" "$new"' EXIT
 say "Downloading hum $version for $target"
 curl -fsSL "$url" -o "$tmp/$name.tar.gz" || fail "no hum $version build for $target."
 curl -fsSL "$url.sha256" -o "$tmp/$name.tar.gz.sha256" || fail "couldn't download the checksum."
@@ -53,8 +64,15 @@ fi
 
 tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
 mkdir -p "$dir"
-cp "$tmp/$name/hum" "$dir/hum"
-chmod 755 "$dir/hum"
+# Copied beside the old one, then renamed over it: a hum that is running keeps its file, and
+# Linux won't let anything write into a program while it runs.
+cp "$tmp/$name/hum" "$new"
+chmod 755 "$new"
+mv -f "$new" "$dir/hum"
+if [ -n "$had" ]; then
+  say "Updated hum $had to $version, in $dir."
+  exit 0
+fi
 say "Installed hum $version in $dir"
 
 case ":$PATH:" in

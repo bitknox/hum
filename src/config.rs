@@ -23,6 +23,8 @@ pub struct Config {
     pub bars: bool,
     /// Show what's playing in your Discord status while the Discord app runs.
     pub discord: bool,
+    /// Ask GitHub once a day whether a newer hum is out, and say so in Settings.
+    pub check_updates: bool,
     /// Override a colour role with an ANSI slot (0-255) or "#rrggbb":
     /// accent, live, secondary, chrome, youtube, spotify, ok, warn, error.
     pub colors: std::collections::HashMap<String, toml::Value>,
@@ -65,6 +67,7 @@ impl Default for Config {
             lyrics_motion: true,
             bars: true,
             discord: true,
+            check_updates: true,
             colors: Default::default(),
         }
     }
@@ -178,6 +181,7 @@ lyrics = true                     # lyrics next to the cover in now playing (v, 
 lyrics_motion = true              # lyrics glide to the next line instead of jumping
 bars = true                       # bars under the cover that move with the sound (b)
 discord = true                    # show what's playing in your Discord status
+check_updates = true              # say in Settings when a newer hum is out
 
 # [colors]                        # ANSI slot (0-255) or "#rrggbb" per role
 # accent = 4

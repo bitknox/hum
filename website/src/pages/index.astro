@@ -36,9 +36,9 @@ const description =
 const og = new URL("/og.png", Astro.site);
 
 const platforms = [
-  { id: "macos", name: "macOS", cmd: "brew install bitknox/tap/hum", note: "Brings mpv, yt-dlp and Deno along. On an Intel Mac, hum plays YouTube Music only." },
-  { id: "linux", name: "Linux", cmd: "curl -fsSL https://humtui.dev/install.sh | sh", note: "Then mpv, yt-dlp and Deno from your package manager; the script says which are missing. With Homebrew, brew install bitknox/tap/hum does it all." },
-  { id: "windows", name: "Windows", cmd: "scoop bucket add extras\nscoop bucket add hum https://github.com/bitknox/scoop-bucket\nscoop install hum", note: "Needs Scoop. Brings mpv, yt-dlp and Deno along." },
+  { id: "macos", name: "macOS", cmd: "brew install bitknox/tap/hum", note: "Brings mpv, yt-dlp and Deno along. On an Intel Mac, hum plays YouTube Music only. brew upgrade hum updates it." },
+  { id: "linux", name: "Linux", cmd: "curl -fsSL https://humtui.dev/install.sh | sh", note: "Then mpv, yt-dlp and Deno from your package manager; the script says which are missing. Run it again to update. With Homebrew, brew install bitknox/tap/hum does it all." },
+  { id: "windows", name: "Windows", cmd: "scoop bucket add extras\nscoop bucket add hum https://github.com/bitknox/scoop-bucket\nscoop install hum", note: "Needs Scoop. Brings mpv, yt-dlp and Deno along. scoop update hum updates it." },
 ];
 
 const mark =

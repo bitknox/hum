@@ -19,6 +19,7 @@ mod snapshot;
 mod spotify;
 mod theme;
 mod ui;
+mod update;
 mod youtube;
 
 use anyhow::{Result, bail};

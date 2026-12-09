@@ -325,7 +325,14 @@ fn version_of(cmd: &str, arg: &str) -> Option<String> {
 pub async fn doctor() -> Result<()> {
     init_config()?;
     let cfg = Config::load()?;
+    println!("hum      {}", crate::update::VERSION);
     println!("Config   {}\n", config::config_path().display());
+    if cfg.check_updates
+        && let Some(v) = crate::update::latest().await.and_then(|l| crate::update::newer_than_this(&l))
+    {
+        line(None, format!("hum {v} is out. Update with `{}`.", crate::update::command()));
+        println!();
+    }
 
     if cfg.youtube.enabled {
         println!("YouTube Music");

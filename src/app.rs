@@ -256,6 +256,8 @@ pub enum AppMsg {
     SpotifyCode(String),
     StartSoloist,
     StartMpv,
+    /// The latest stable hum, when it is newer than this one.
+    Newer(Option<String>),
 }
 
 #[derive(Clone)]
@@ -489,6 +491,8 @@ pub struct App {
     pub art_rect: Option<Rect>,
     media: Option<Media>,
     pub(crate) discord: Option<crate::discord::Discord>,
+    /// A newer stable hum, for Settings.
+    pub(crate) newer: Option<String>,
     media_force: bool,
     pub quit: bool,
 
@@ -592,6 +596,7 @@ impl App {
             art_rect: None,
             media: None,
             discord: None,
+            newer: None,
             media_force: false,
             quit: false,
             settings: Settings::default(),
@@ -617,6 +622,7 @@ impl App {
 
         self.ptx = Some(ptx);
         self.connect_sources();
+        self.check_updates();
         self.start_mpv();
         self.start_soloist();
 
@@ -1555,6 +1561,18 @@ impl App {
         }
     }
 
+    /// Asks, in the background, whether a newer hum is out.
+    pub(crate) fn check_updates(&self) {
+        if !self.cfg.check_updates || cfg!(test) {
+            return;
+        }
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let newer = crate::update::latest().await.and_then(|l| crate::update::newer_than_this(&l));
+            let _ = tx.send(AppMsg::Newer(newer));
+        });
+    }
+
     /// Carries out a command from outside and says what's playing after it.
     pub(crate) fn on_control(&mut self, cmd: &str) -> serde_json::Value {
         match cmd {
@@ -2127,6 +2145,7 @@ impl App {
             }
             AppMsg::StartSoloist => self.start_soloist(),
             AppMsg::StartMpv => self.start_mpv(),
+            AppMsg::Newer(v) => self.newer = v,
             AppMsg::Art(url, r) => {
                 if Some(&url) == self.art_url.as_ref()
                     && let Ok(img) = r

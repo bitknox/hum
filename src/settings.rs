@@ -33,6 +33,8 @@ pub enum Item {
     LyricsMotion,
     Bars,
     Discord,
+    Version,
+    CheckUpdates,
 }
 
 pub enum Line {
@@ -64,6 +66,10 @@ pub const LINES: &[Line] = &[
     Line::Gap,
     Line::Header("DISCORD", None),
     Line::Item(Item::Discord),
+    Line::Gap,
+    Line::Header("HUM", None),
+    Line::Item(Item::Version),
+    Line::Item(Item::CheckUpdates),
 ];
 
 pub fn items() -> Vec<Item> {
@@ -294,6 +300,14 @@ impl App {
                 };
                 View { choice: !CLIENT_ID.is_empty(), ..view("Show what's playing", label, tone) }
             }
+            Item::Version => match &self.newer {
+                Some(v) => View {
+                    action: Some("how to update"),
+                    ..view("Version", format!("{} · {v} is out", crate::update::VERSION), Tone::Warn)
+                },
+                None => view("Version", crate::update::VERSION, Tone::Plain),
+            },
+            Item::CheckUpdates => on_off("Look for new versions", self.cfg.check_updates),
         };
         if source_of(item).is_some_and(|s| !self.source_on(s)) {
             v.tone = Tone::Dim;
@@ -401,7 +415,14 @@ impl App {
             | Item::Lyrics
             | Item::LyricsMotion
             | Item::Bars
+            | Item::CheckUpdates
             | Item::Discord => self.cycle(item, 1),
+            // Says what to run; hum doesn't replace itself.
+            Item::Version => {
+                if self.newer.is_some() {
+                    self.say(Kind::Info, format!("Run {} to update, then start hum again.", crate::update::command()));
+                }
+            }
             Item::YouTubeAccount => {
                 let (_, key, name) = self.browser();
                 if key == "window" {
@@ -498,6 +519,15 @@ impl App {
             Item::Discord if !crate::discord::CLIENT_ID.is_empty() => {
                 self.cfg.discord = !self.cfg.discord;
                 self.persist(&["discord"], self.cfg.discord);
+            }
+            Item::CheckUpdates => {
+                self.cfg.check_updates = !self.cfg.check_updates;
+                self.persist(&["check_updates"], self.cfg.check_updates);
+                if self.cfg.check_updates {
+                    self.check_updates();
+                } else {
+                    self.newer = None;
+                }
             }
             _ => {}
         }

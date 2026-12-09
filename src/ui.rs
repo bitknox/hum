@@ -1395,7 +1395,9 @@ fn settings_pane(buf: &mut Buffer, app: &mut App, x: u16, y: u16, w: u16, h: u16
     let offset = s.offset;
 
     let label_x = x + 3;
-    let value_x = label_x + 21;
+    // Values line up two columns after the longest label.
+    let longest = crate::settings::items().iter().map(|i| app.setting_view(*i).label.width()).max().unwrap_or(20);
+    let value_x = label_x + longest as u16 + 2;
     let mut cursor = None;
     for (i, line) in settings::LINES.iter().enumerate().skip(offset).take(rows_h) {
         let yy = y + (i - offset) as u16;

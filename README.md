@@ -160,6 +160,16 @@ Every option is in the file with a comment, and Settings changes most of them.
 The theme follows the terminal's background. The old Windows console doesn't say what its
 background is, so set `theme = "light"` there if yours is light.
 
+### Updating
+
+Update hum the way you installed it: `brew upgrade hum`, `scoop update hum`, or the install
+script again. Brew and Scoop update mpv, yt-dlp and Deno with it. A hum that is playing keeps
+playing; the new one starts next time.
+
+Once a day hum asks GitHub whether a newer release is out. When one is, Settings says so under
+Version and Enter there shows the command for your install, and `hum doctor` says it too. hum
+never updates itself. `check_updates = false` in the config stops the asking.
+
 ## Keys
 
 | Playback | | Browse | |
