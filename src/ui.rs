@@ -948,13 +948,13 @@ fn tabs(buf: &mut Buffer, app: &App, x: u16, y: u16, w: u16) {
         hit(app, self::span(start, cx, y), Hit::Tab(tab));
         cx += gap;
     }
-    // The chosen tab is underlined in accent.
+    // The chosen tab is underlined. The line takes the label's colour, the accent: an underline
+    // colour of its own (SGR 58) reads as blinking text in Windows' console.
     let Some((l, r)) = span else { return };
     let (l, r) = (l.max(x), r.min(right));
     for col in l..r {
         if let Some(cell) = buf.cell_mut((col, y)) {
-            // Only the line: text it passes over keeps its colour.
-            cell.set_style(Style::default().add_modifier(Modifier::UNDERLINED).underline_color(t.accent));
+            cell.set_style(Style::default().add_modifier(Modifier::UNDERLINED));
         }
     }
 }

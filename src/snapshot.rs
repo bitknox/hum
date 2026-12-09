@@ -749,6 +749,20 @@ mod tests {
         assert!(shown > 0);
     }
 
+    #[test]
+    fn no_screen_sets_an_underline_colour() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        app.queue.replace(tracks(Some(Source::Spotify)), 0);
+        for key in '1'..='9' {
+            press(&mut app, KeyCode::Char(key));
+            let b = render(&mut app, 120, 32).unwrap();
+            let coloured = b.content.iter().filter(|c| c.underline_color != ratatui::style::Color::Reset).count();
+            assert_eq!(coloured, 0, "tab {key}");
+        }
+    }
+
     fn press(app: &mut App, code: KeyCode) {
         app.on_key(KeyEvent::from(code));
     }
