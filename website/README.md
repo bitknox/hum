@@ -27,7 +27,7 @@ build time; `scripts/lyrics.py` fetches them from LRCLIB, and without the file t
 there are no lyrics.
 
 The resizable hum in the platforms pane draws `public/widths.json`: the hero screen at every
-width from 72 to 150 columns, written by `hum __snapshot --widths` at the end of
+width from 80 to 150 columns, written by `hum __snapshot --widths` at the end of
 `tools/readme-shots.sh`.
 
 When a command, an install step or a feature the page shows changes in hum, change the page in

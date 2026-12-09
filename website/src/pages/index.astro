@@ -167,7 +167,7 @@ const mark =
               <p class="body">Any terminal, any width. Under 100 columns, the player folds into a strip along the bottom.</p>
             </div>
           </div>
-          <!-- hum itself at every width from 72 to 150 columns (public/widths.json, from
+          <!-- hum itself at every width from 80, hum's minimum, to 150 columns (public/widths.json, from
                hum __snapshot --widths). Wide screens only; phones keep the picture above. -->
           <div class="term" hidden>
             <div class="win__bar" aria-hidden="true"><i></i><i></i><i></i><span>hum</span></div>
@@ -176,7 +176,7 @@ const mark =
               <Image class="term__art" src={agaetis} widths={[240, 480]} sizes="240px" alt="" />
               <span class="term__size" aria-hidden="true"></span>
             </div>
-            <div class="term__edge" role="slider" tabindex="0" aria-label="hum's width in columns" aria-valuemin="72" aria-valuemax="150"><i></i></div>
+            <div class="term__edge" role="slider" tabindex="0" aria-label="hum's width in columns" aria-valuemin="80" aria-valuemax="150"><i></i></div>
           </div>
           <p class="small term__hint" hidden>Drag the window's edge.</p>
         </div>
@@ -555,7 +555,7 @@ hum</code></pre><CopyButton /></div>
         const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
         const flags = (f: number) => [f & 1 ? "b" : "", f & 2 ? "d" : "", f & 4 ? "u" : ""].join(" ").trim();
         const draw = (want: number, quiet = false) => {
-          const c = Math.max(72, Math.min(most, Math.round(want)));
+          const c = Math.max(80, Math.min(most, Math.round(want)));
           const f = frames.get(c);
           if (!f || c === cols) return;
           cols = c;
@@ -589,7 +589,7 @@ hum</code></pre><CopyButton /></div>
           probe.remove();
           const cs = getComputedStyle(pane);
           const room = pane.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-          most = Math.max(72, Math.min(150, Math.floor((room - 32) / ch)));
+          most = Math.max(80, Math.min(150, Math.floor((room - 32) / ch)));
           edge.setAttribute("aria-valuemax", String(most));
           const was = cols;
           cols = 0;
@@ -632,7 +632,7 @@ hum</code></pre><CopyButton /></div>
           const step = e.shiftKey ? 10 : 1;
           const to = e.key === "ArrowLeft" || e.key === "ArrowDown" ? cols - step
             : e.key === "ArrowRight" || e.key === "ArrowUp" ? cols + step
-            : e.key === "Home" ? 72 : e.key === "End" ? most : null;
+            : e.key === "Home" ? 80 : e.key === "End" ? most : null;
           if (to === null) return;
           e.preventDefault();
           draw(to);

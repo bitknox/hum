@@ -647,7 +647,7 @@ pub fn run_real(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The website's resizable hum: the hero screen at every width from 72 to 150 columns, 32 rows
+/// The website's resizable hum: the hero screen at every width from 80 to 150 columns, 32 rows
 /// tall, as JSON. Each row is runs of `[text, colour, flags]`, the colour an index into `pal` and
 /// the flags 1 bold, 2 dim, 4 underlined; `art` is the cover's cell rectangle, when there is one.
 pub fn run_widths(covers: &Path, out: &Path) -> Result<()> {
@@ -665,7 +665,8 @@ pub fn run_widths(covers: &Path, out: &Path) -> Result<()> {
     app.queue.shuffle = true;
     let mut pal = Vec::new();
     let mut frames = Vec::new();
-    for w in 72..=150 {
+    // hum's own minimum is 80 columns.
+    for w in 80..=150 {
         let buf = render(&mut app, w, 32)?;
         let art = app.art_rect.map(|r| [r.x, r.y, r.width, r.height]);
         frames.push(serde_json::json!({ "w": w, "rows": runs(&buf, &mut pal), "art": art }));
