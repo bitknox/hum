@@ -17,7 +17,13 @@ const lrcFile = import.meta.glob<string>("../data/lyrics.lrc", { query: "?raw", 
 const lrc = Object.values(lrcFile)[0] ?? "";
 import cargo from "../../../Cargo.toml?raw";
 
-const version = cargo.match(/^version = "(.+)"/m)![1];
+// The newest stable release, which promote.yml moves once a week; Cargo.toml's version when
+// GitHub can't be reached. The page asks again when it loads, since a promotion doesn't rebuild it.
+const version = await fetch("https://api.github.com/repos/bitknox/hum/releases/latest")
+  .then((r) => (r.ok ? r.json() : null))
+  .then((r: { tag_name?: string } | null) => r?.tag_name?.replace(/^v/, ""))
+  .catch(() => undefined)
+  ?? cargo.match(/^version = "(.+)"/m)![1];
 // Where the window sits in a screenshot: tools/readme-shots.sh frames it 28px in, taken at 2x.
 // Until the picture loads, a block of the window's colour holds its place (see .shot img).
 const win = (img: { width: number; height: number }) =>
@@ -185,7 +191,7 @@ hum</code></pre><CopyButton /></div>
           <div class="row">
             <a class="hum-header__mark" href="/" aria-label="hum, home"><svg viewBox="20 30 358 132" aria-hidden="true"><path d={mark}></path></svg></a>
             <nav aria-label="Footer">
-              <a href={`https://github.com/bitknox/hum/releases/tag/v${version}`}>hum {version}</a>
+              <a class="version" href={`https://github.com/bitknox/hum/releases/tag/v${version}`}>hum {version}</a>
               <a href="https://github.com/bitknox/hum">Source</a>
               <a href="https://github.com/bitknox/hum/issues">Issues</a>
               <a href="https://github.com/bitknox/hum/blob/main/LICENSE">MIT licence</a>
@@ -318,6 +324,17 @@ hum</code></pre><CopyButton /></div>
         const r = el.getBoundingClientRect();
         return r.bottom > 0 && r.top < innerHeight;
       };
+      // The footer's version, in case a release was promoted since the page was built.
+      fetch("https://api.github.com/repos/bitknox/hum/releases/latest")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((r: { tag_name?: string; html_url?: string } | null) => {
+          const link = document.querySelector<HTMLAnchorElement>("a.version");
+          if (!link || !r?.tag_name || !r.html_url) return;
+          link.textContent = `hum ${r.tag_name.replace(/^v/, "")}`;
+          link.href = r.html_url;
+        })
+        .catch(() => {});
+
       addEventListener("keydown", (e) => {
         const at = e.target as HTMLElement;
         if (e.metaKey || e.ctrlKey || e.altKey || at.closest("input, textarea, select, [contenteditable]")) return;
