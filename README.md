@@ -191,7 +191,8 @@ from another terminal, a script or a keyboard shortcut. `hum status` says what's
 YouTube Music. You sign in to YouTube Music in a browser window that only hum uses, and hum keeps
 that window's sign-in cookies. It reads your library from YouTube Music's web API with them, and
 plays songs with mpv and yt-dlp. It keeps YouTube's cookies and
-no others, in a file only your user can read. With Premium, songs play as 256 kbps AAC.
+no others, in a file only your user can read. With Premium, songs play as 256 kbps AAC. While a
+song plays, hum asks yt-dlp for the next one, so it starts at once instead of eight seconds later.
 
 Spotify. Your library, search and Made For You come from Spotify's internal API, the one its own
 apps use, through [spotatui's fork](https://github.com/LargeModGames/spotatui-librespot) of

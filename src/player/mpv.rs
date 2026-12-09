@@ -1,7 +1,9 @@
 //! YouTube Music playback: one idle mpv process driven over its JSON IPC
 //! socket. mpv hands the watch URL to yt-dlp with your cookies, which is
-//! what unlocks Premium's 256k AAC stream.
+//! what unlocks Premium's 256k AAC stream. The next song in the queue is
+//! looked up ahead (`ahead.rs`), so it starts without that wait.
 
+use super::ahead::{Ahead, Asking, Ready};
 use super::{Events, Kind, PlayerEvent, register_child, unregister_child};
 use crate::config::{self, Config};
 use crate::model::Source;
@@ -16,6 +18,8 @@ use tokio::sync::mpsc;
 
 enum Cmd {
     Load(String),
+    /// An address looked up ahead, and the watch URL to fall back on.
+    LoadReady(Ready, String),
     Pause(bool),
     Seek(f64),
     Volume(u8),
@@ -25,6 +29,7 @@ enum Cmd {
 
 pub struct Mpv {
     tx: mpsc::UnboundedSender<Cmd>,
+    ahead: Ahead,
 }
 
 impl Mpv {
@@ -53,11 +58,23 @@ impl Mpv {
             // -append takes one key=value, so commas in the path can't split it.
             cmd.arg(format!("--ytdl-raw-options-append=cookies={}", cookies.display()));
         }
-        if let Some(extra) = &cfg.youtube.ytdl_options {
-            for pair in extra.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-                cmd.arg(format!("--ytdl-raw-options-append={pair}"));
-            }
+        let extra: Vec<String> = cfg
+            .youtube
+            .ytdl_options
+            .iter()
+            .flat_map(|e| e.split(','))
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(String::from)
+            .collect();
+        for pair in &extra {
+            cmd.arg(format!("--ytdl-raw-options-append={pair}"));
         }
+        let ahead = Ahead::new(Asking {
+            format: cfg.youtube.format.clone(),
+            cookies: cookies.exists().then_some(cookies),
+            extra,
+        });
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
 
         let child = cmd.spawn().with_context(|| format!("couldn't start mpv. {}", platform::install_hint("mpv")))?;
@@ -65,17 +82,27 @@ impl Mpv {
         register_child(pid);
 
         let (tx, rx) = mpsc::unbounded_channel();
+        let forget = ahead.clone();
         tokio::spawn(async move {
-            if let Err(e) = run(child, sock, rx, events.clone()).await {
+            if let Err(e) = run(child, sock, rx, events.clone(), forget).await {
                 let _ = events.send(PlayerEvent::Notice(Kind::Error, format!("mpv stopped: {e:#}")));
             }
             unregister_child(pid);
         });
-        Ok(Self { tx })
+        Ok(Self { tx, ahead })
     }
 
     pub fn play(&self, video_id: &str) {
-        let _ = self.tx.send(Cmd::Load(watch_url(video_id)));
+        let url = watch_url(video_id);
+        let _ = self.tx.send(match self.ahead.take(video_id) {
+            Some(r) => Cmd::LoadReady(r, url),
+            None => Cmd::Load(url),
+        });
+    }
+
+    /// Looks a song up now, so it starts at once when its turn comes.
+    pub fn look_ahead(&self, video_id: &str) {
+        self.ahead.look_up(video_id, watch_url(video_id));
     }
     pub fn pause(&self, paused: bool) {
         let _ = self.tx.send(Cmd::Pause(paused));
@@ -90,9 +117,13 @@ impl Mpv {
         let _ = self.tx.send(Cmd::Stop);
     }
     pub fn set_format(&self, f: &str) {
+        self.ahead.set_format(f);
         let _ = self.tx.send(Cmd::Format(f.to_string()));
     }
 }
+
+/// Marks mpv's answer to loading an address looked up ahead.
+const READY_LOAD: i64 = 77;
 
 async fn send(w: &mut IpcWriter, v: Value) -> Result<()> {
     let mut line = serde_json::to_vec(&v)?;
@@ -106,6 +137,7 @@ async fn run(
     sock: PathBuf,
     mut rx: mpsc::UnboundedReceiver<Cmd>,
     ev: Events,
+    ahead: Ahead,
 ) -> Result<()> {
     let mut tries = 0;
     let stream = loop {
@@ -133,9 +165,20 @@ async fn run(
     let mut started = false;
     let mut paused = false;
     let mut pos: u64 = 0;
+    // A load of an address looked up ahead that YouTube doesn't answer on yet.
+    let mut waiting: Option<(tokio::time::Instant, Value)> = None;
+    // The watch URL to load instead if that address doesn't open.
+    let mut fallback: Option<String> = None;
 
     loop {
+        let until = waiting.as_ref().map(|(at, _)| *at);
         tokio::select! {
+            _ = tokio::time::sleep_until(until.unwrap_or_else(tokio::time::Instant::now)), if until.is_some() => {
+                if let Some((_, load)) = waiting.take() {
+                    send(&mut w, load).await?;
+                    send(&mut w, json!({ "command": ["set_property", "pause", false] })).await?;
+                }
+            }
             cmd = rx.recv() => {
                 let Some(cmd) = cmd else { break };
                 match cmd {
@@ -143,8 +186,31 @@ async fn run(
                         active = true;
                         started = false;
                         pos = 0;
+                        waiting = None;
+                        fallback = None;
                         send(&mut w, json!({ "command": ["loadfile", url, "replace"] })).await?;
                         send(&mut w, json!({ "command": ["set_property", "pause", false] })).await?;
+                    }
+                    Cmd::LoadReady(r, url) => {
+                        active = true;
+                        started = false;
+                        pos = 0;
+                        fallback = Some(url);
+                        // Named arguments, which mpv has read the same way since 0.32.
+                        let load = json!({
+                            "command": { "name": "loadfile", "url": r.url, "flags": "replace", "options": r.options() },
+                            "request_id": READY_LOAD,
+                        });
+                        let wait = r.usable_at.duration_since(std::time::SystemTime::now()).unwrap_or_default();
+                        if wait.is_zero() {
+                            waiting = None;
+                            send(&mut w, load).await?;
+                            send(&mut w, json!({ "command": ["set_property", "pause", false] })).await?;
+                        } else {
+                            // The song before stops now, as asked; this one starts when it can.
+                            send(&mut w, json!({ "command": ["stop"] })).await?;
+                            waiting = Some((tokio::time::Instant::now() + wait + std::time::Duration::from_millis(200), load));
+                        }
                     }
                     Cmd::Pause(p) => send(&mut w, json!({ "command": ["set_property", "pause", p] })).await?,
                     Cmd::Seek(s) => send(&mut w, json!({ "command": ["seek", s, "absolute"] })).await?,
@@ -153,6 +219,8 @@ async fn run(
                     Cmd::Stop => {
                         active = false;
                         entry = None;
+                        waiting = None;
+                        fallback = None;
                         send(&mut w, json!({ "command": ["stop"] })).await?;
                     }
                 }
@@ -160,6 +228,14 @@ async fn run(
             line = lines.next_line() => {
                 let Some(line) = line? else { bail!("mpv closed its socket") };
                 let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                // An mpv that won't take the address: load the song the usual way.
+                if v["request_id"].as_i64() == Some(READY_LOAD) && v["error"].as_str() != Some("success") {
+                    if let Some(url) = fallback.take() {
+                        send(&mut w, json!({ "command": ["loadfile", url, "replace"] })).await?;
+                        send(&mut w, json!({ "command": ["set_property", "pause", false] })).await?;
+                    }
+                    continue;
+                }
                 match v["event"].as_str() {
                     Some("start-file") => {
                         entry = v["playlist_entry_id"].as_i64();
@@ -169,6 +245,7 @@ async fn run(
                     }
                     Some("playback-restart") if active => {
                         started = true;
+                        fallback = None;
                         let _ = ev.send(if paused { PlayerEvent::Paused(yt, pos) } else { PlayerEvent::Playing(yt, pos) });
                     }
                     Some("end-file") if active && v["playlist_entry_id"].as_i64() == entry => {
@@ -176,6 +253,15 @@ async fn run(
                             Some("eof") => {
                                 active = false;
                                 let _ = ev.send(PlayerEvent::Ended(yt));
+                            }
+                            Some("error") if fallback.is_some() => {
+                                // The address looked up ahead didn't open; the usual way might.
+                                let url = fallback.take().unwrap_or_default();
+                                if let Some(id) = url.split("v=").nth(1) {
+                                    ahead.forget(id);
+                                }
+                                send(&mut w, json!({ "command": ["loadfile", url, "replace"] })).await?;
+                                send(&mut w, json!({ "command": ["set_property", "pause", false] })).await?;
                             }
                             Some("error") => {
                                 active = false;

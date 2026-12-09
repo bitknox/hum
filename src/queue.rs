@@ -91,6 +91,17 @@ impl Queue {
         self.next_index().and_then(|i| self.tracks.get(i))
     }
 
+    /// The songs that can play next: the one after this when it ends, and the one `n` goes to.
+    pub fn coming(&self) -> Vec<&Track> {
+        let mut v: Vec<&Track> = self.peek_next().into_iter().collect();
+        if let Some(t) = self.next_index().and_then(|i| self.tracks.get(i))
+            && !v.iter().any(|c| c.id == t.id)
+        {
+            v.push(t);
+        }
+        v
+    }
+
     /// Move on. `auto` is true when a song ended by itself, which is when
     /// repeat-one replays it; pressing `n` always moves on.
     pub fn advance(&mut self, auto: bool) -> Option<&Track> {
@@ -185,6 +196,19 @@ mod tests {
         q.repeat = Repeat::One;
         assert_eq!(q.advance(true).unwrap().id, "a");
         assert_eq!(q.advance(false).unwrap().id, "b");
+    }
+
+    #[test]
+    fn whats_coming_is_the_next_song_and_with_repeat_one_also_this_one() {
+        let mut q = Queue::new();
+        q.replace(vec![t("a"), t("b")], 0);
+        let ids = |q: &Queue| q.coming().iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&q), ["b"]);
+        q.repeat = Repeat::One;
+        assert_eq!(ids(&q), ["a", "b"]);
+        q.jump(1);
+        q.repeat = Repeat::Off;
+        assert!(ids(&q).is_empty());
     }
 
     #[test]

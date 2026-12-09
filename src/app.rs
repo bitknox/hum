@@ -1339,7 +1339,21 @@ impl App {
         }
     }
 
+    /// Looks up the YouTube Music songs that can come next, so they start without a wait.
+    fn look_ahead(&self) {
+        let Some(m) = &self.mpv else { return };
+        if !matches!(self.now.state, PlayState::Playing | PlayState::Loading) || self.now.context.is_some() {
+            return;
+        }
+        for t in self.queue.coming() {
+            if t.source == Source::YouTube && !self.dead.contains(&t.id) {
+                m.look_ahead(&t.id);
+            }
+        }
+    }
+
     pub fn sync_queue_page(&mut self) {
+        self.look_ahead();
         self.ensure_page(&PageKey::Queue);
         let rows: Vec<Row> = match &self.now.context {
             // Spotify runs the list: show what it plays, read-only.
@@ -1633,10 +1647,12 @@ impl App {
                 Some(m) => m.play(&t.id),
                 None => {
                     self.now.state = PlayState::Idle;
-                    self.say(
-                        Kind::Error,
-                        format!("YouTube Music playback needs mpv. {}.", crate::platform::install_hint("mpv")),
-                    );
+                    let why = if self.cfg.youtube.enabled {
+                        format!("YouTube Music playback needs mpv. {}.", crate::platform::install_hint("mpv"))
+                    } else {
+                        "YouTube Music is turned off. Turn it on in Settings to play this.".into()
+                    };
+                    self.say(Kind::Error, why);
                 }
             },
             Source::Spotify => match &self.soloist {

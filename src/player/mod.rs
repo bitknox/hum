@@ -1,6 +1,7 @@
 //! Two engines behind one set of events: mpv plays YouTube Music, Soloist
 //! plays Spotify. The app owns the queue and tells one of them what to play.
 
+mod ahead;
 pub mod mpv;
 pub mod soloist;
 
