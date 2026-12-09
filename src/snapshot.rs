@@ -968,6 +968,61 @@ mod tests {
     }
 
     #[test]
+    fn search_shows_a_song_on_both_services_once_when_settings_say_so() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        let song = |src: Source, title: &str, secs: u64| Track {
+            source: src,
+            id: format!("{src:?}{title}"),
+            title: title.into(),
+            artist: "Portishead".into(),
+            duration_ms: Some(secs * 1000),
+            ..Default::default()
+        };
+        let album = |src: Source| Collection {
+            source: src,
+            kind: CollectionKind::Album,
+            id: format!("{src:?}dummy"),
+            title: "Dummy".into(),
+            subtitle: String::new(),
+            artist: Some("Portishead".into()),
+            art: None,
+            spotify_uri: None,
+            mine: false,
+        };
+        app.search.seq = 1;
+        let yt = vec![song(Source::YouTube, "Glory Box", 306), song(Source::YouTube, "Roads (Live)", 300)];
+        let sp = vec![song(Source::Spotify, "Glory Box", 305), song(Source::Spotify, "Roads", 302)];
+        app.handle(crate::app::AppMsg::Search(1, Source::YouTube, Ok((yt, vec![album(Source::YouTube)]))));
+        app.handle(crate::app::AppMsg::Search(1, Source::Spotify, Ok((sp, vec![album(Source::Spotify)]))));
+        let shown = |app: &App| -> Vec<(Source, String)> {
+            app.pages[&PageKey::Search]
+                .rows
+                .iter()
+                .filter_map(|r| match r {
+                    Row::Track(t) => Some((t.source, t.title.clone())),
+                    Row::Collection(c) => Some((c.source, c.title.clone())),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(shown(&app).len(), 6, "both services' results, by default");
+        app.cfg.search_prefer = "spotify".into();
+        app.rebuild_search_rows();
+        assert_eq!(
+            shown(&app),
+            vec![
+                (Source::YouTube, "Roads (Live)".into()),
+                (Source::Spotify, "Glory Box".into()),
+                (Source::Spotify, "Roads".into()),
+                (Source::Spotify, "Dummy".into()),
+            ],
+            "the live take is another recording, so it stays"
+        );
+    }
+
+    #[test]
     fn the_song_menu_goes_to_the_artist_and_esc_comes_back() {
         let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let _g = _rt.enter();

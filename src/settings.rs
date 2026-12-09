@@ -37,6 +37,7 @@ pub enum Item {
     CheckUpdates,
     EvenVolume,
     Mouse,
+    SearchPrefer,
     TimedLyrics,
 }
 
@@ -76,6 +77,7 @@ pub const LINES: &[Line] = &[
     Line::Item(Item::Version),
     Line::Item(Item::CheckUpdates),
     Line::Item(Item::Mouse),
+    Line::Item(Item::SearchPrefer),
 ];
 
 pub fn items() -> Vec<Item> {
@@ -296,6 +298,14 @@ impl App {
                 let label = if self.cfg.lrclib { "On" } else { "Off" };
                 View { choice: true, ..view("Timed lyrics from LRCLIB", label.to_string(), Tone::Plain) }
             }
+            Item::SearchPrefer => {
+                let label = match self.cfg.search_prefer.as_str() {
+                    "spotify" => "Spotify's",
+                    "youtube" => "YouTube Music's",
+                    _ => "Show both",
+                };
+                View { choice: true, ..view("Found on both in search", label.to_string(), Tone::Plain) }
+            }
             Item::Mouse => {
                 let label = if self.cfg.mouse { "On" } else { "Off" };
                 View { choice: true, ..view("Mouse", label.to_string(), Tone::Plain) }
@@ -433,6 +443,7 @@ impl App {
             | Item::CheckUpdates
             | Item::EvenVolume
             | Item::Mouse
+            | Item::SearchPrefer
             | Item::TimedLyrics
             | Item::Discord => self.cycle(item, 1),
             // Says what to run; hum doesn't replace itself.
@@ -510,6 +521,16 @@ impl App {
                     m.set_format(next);
                 }
                 self.say(Kind::Info, "Applies from the next song.");
+            }
+            Item::SearchPrefer => {
+                const ORDER: [&str; 3] = ["both", "spotify", "youtube"];
+                let i = ORDER.iter().position(|t| *t == self.cfg.search_prefer).unwrap_or(0) as i32;
+                let next = ORDER[((i + dir).rem_euclid(3)) as usize];
+                self.cfg.search_prefer = next.to_string();
+                self.persist(&["search_prefer"], next);
+                if self.pages.contains_key(&PageKey::Search) {
+                    self.rebuild_search_rows();
+                }
             }
             Item::Theme => {
                 const ORDER: [&str; 3] = ["auto", "dark", "light"];

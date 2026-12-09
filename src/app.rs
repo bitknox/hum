@@ -476,6 +476,12 @@ pub async fn library_test(cfg: &Config, source: Source) -> Result<()> {
     Ok(())
 }
 
+/// Takes out of `from` the songs and albums `keep` found too.
+fn drop_found_in(from: &mut (Vec<Track>, Vec<Collection>), keep: &(Vec<Track>, Vec<Collection>)) {
+    from.0.retain(|t| crate::matching::best(t, &keep.0).is_none());
+    from.1.retain(|c| !keep.1.iter().any(|k| crate::matching::same_album(c, k)));
+}
+
 /// Copies a list's songs to a new playlist on the other service, as far as they're found
 /// there. Returns how many were found, of how many.
 async fn copy_list(
@@ -1818,11 +1824,17 @@ impl App {
         self.rebuild_search_rows();
     }
 
-    fn rebuild_search_rows(&mut self) {
+    pub(crate) fn rebuild_search_rows(&mut self) {
         self.ensure_page(&PageKey::Search);
         let empty = (Vec::new(), Vec::new());
-        let yt = self.search.results.get(&Source::YouTube).unwrap_or(&empty);
-        let sp = self.search.results.get(&Source::Spotify).unwrap_or(&empty);
+        let mut yt = self.search.results.get(&Source::YouTube).unwrap_or(&empty).clone();
+        let mut sp = self.search.results.get(&Source::Spotify).unwrap_or(&empty).clone();
+        // What both services found shows once, from the one Settings prefers.
+        match self.cfg.search_prefer.as_str() {
+            "spotify" => drop_found_in(&mut yt, &sp),
+            "youtube" => drop_found_in(&mut sp, &yt),
+            _ => {}
+        }
         let tracks = interleave(&yt.0, &sp.0);
         let albums = interleave(&yt.1, &sp.1);
         let mut rows = Vec::new();

@@ -84,7 +84,8 @@ The tabs along the top are Home, Queue, YouTube Music, Spotify, Search and Setti
 walk through them, and through each service's lists on the way: Made For You, Liked songs,
 Playlists, Albums and Browse. Browse holds new releases, the charts, and the moods and genres each
 service curates. `enter` plays a song or opens a list, `a` adds to the queue instead, and `/`
-searches both services at once.
+searches both services at once. A song both have can show once, from the service Settings
+prefers.
 
 <img src="docs/assets/readme/now-playing.webp" width="420" align="right" alt="Now playing: the Dummy cover large in the middle, Glory Box by Portishead, its progress and the volume">
 
