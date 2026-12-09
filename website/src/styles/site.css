@@ -293,14 +293,19 @@ body { margin: 0; background: var(--ground); }
 
 
 /* The 404: hum's Search tab in hum's own cells and colours, finding nothing for the address. */
+/* It all fits on one screen of a laptop: no scrolling to find the way out. */
+.hero.is-lost { padding-block: var(--space-8) var(--space-6); gap: var(--space-6); }
+.footer.is-brief { gap: 0; padding-block: var(--space-6) var(--space-8); }
+.wrap.is-lost { display: flex; flex-direction: column; min-height: 100svh; }
+.wrap.is-lost main { flex: 1; }
 .lost { max-width: 880px; }
-.lost__screen { display: grid; grid-template-columns: 30ch minmax(0, 1fr); grid-template-rows: auto 1fr auto; min-height: calc(13 * var(--row)); padding: var(--row) 3ch calc(var(--row) / 2); }
+.lost__screen { display: grid; grid-template-columns: 30ch minmax(0, 1fr); grid-template-rows: auto 1fr auto; min-height: calc(8 * var(--row)); padding: var(--row) 3ch calc(var(--row) / 2); }
 .lost p { margin: 0; }
 .lost__tabs { grid-column: 1 / -1; display: flex; justify-content: safe center; gap: 4ch; overflow: hidden; white-space: pre; color: var(--dim); }
 .lost__tabs b { color: var(--hi); text-decoration: underline; text-underline-offset: 4px; }
-.lost__side { padding-top: calc(2 * var(--row)); }
+.lost__side { padding-top: var(--row); }
 .lost__side span { color: var(--dim); }
-.lost__main { padding-top: calc(2 * var(--row)); min-width: 0; }
+.lost__main { padding-top: var(--row); min-width: 0; }
 .lost__query { white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 .lost__query b { color: var(--hi); }
 .lost__cursor { display: none; }
