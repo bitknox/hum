@@ -30,7 +30,34 @@ pub struct YouTube {
     /// The youtube.com cookies, kept current as YouTube Music rotates them.
     cookies: std::sync::Mutex<Vec<(String, String)>>,
     cookies_file: std::path::PathBuf,
-    sapisid: Option<String>,
+    sapisid: std::sync::Mutex<Option<String>>,
+    /// The last renewal from the sign-in window's profile: when, and whether it worked.
+    renewed: tokio::sync::Mutex<Option<(std::time::Instant, bool)>>,
+}
+
+/// YouTube Music turned the sign-in down. hum renews it once and asks again.
+#[derive(Debug)]
+struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// The key hum signs requests with, once the cookies hold a whole session. Without the
+/// first-party session cookies YouTube Music answers as if signed out (empty library, no error),
+/// so they count as signed out.
+fn session_key(cookies: &[(String, String)]) -> Option<String> {
+    let has = |n: &str| cookies.iter().any(|(k, _)| k == n);
+    cookies
+        .iter()
+        .find(|(k, _)| k == "SAPISID")
+        .or_else(|| cookies.iter().find(|(k, _)| k == "__Secure-3PAPISID"))
+        .map(|(_, v)| v.clone())
+        .filter(|_| has("SAPISID") && (has("SID") || has("__Secure-1PSID")))
 }
 
 impl YouTube {
@@ -41,21 +68,49 @@ impl YouTube {
         if cookies.is_empty() {
             bail!("no youtube.com cookies in {}", cookies_file.display());
         }
-        let sapisid = cookies
-            .iter()
-            .find(|(k, _)| k == "SAPISID")
-            .or_else(|| cookies.iter().find(|(k, _)| k == "__Secure-3PAPISID"))
-            .map(|(_, v)| v.clone());
-        // Without the first-party session cookies YouTube Music answers as if
-        // signed out (empty library, no error), so they count as signed out.
-        let has = |n: &str| cookies.iter().any(|(k, _)| k == n);
-        let sapisid = sapisid.filter(|_| has("SAPISID") && (has("SID") || has("__Secure-1PSID")));
+        let sapisid = session_key(&cookies);
         Ok(Self {
             http: reqwest::Client::new(),
             cookies: std::sync::Mutex::new(cookies),
             cookies_file: cookies_file.to_path_buf(),
-            sapisid,
+            sapisid: std::sync::Mutex::new(sapisid),
+            renewed: tokio::sync::Mutex::new(None),
         })
+    }
+
+    /// Google ends a session after a few hours unless a browser renews it. When the sign-in came
+    /// from hum's sign-in window, that window's profile renews it, headless (see signin.rs), and
+    /// the fresh cookies go to memory and to the file mpv and yt-dlp read. At most one renewal a
+    /// minute, however many requests ask at once. True when the cookies are fresh.
+    pub async fn renew(&self) -> bool {
+        let from_window = crate::config::Config::load()
+            .map(|c| c.youtube.browser.as_deref().is_none_or(|b| b == "window"))
+            .unwrap_or(false);
+        if cfg!(test) || !from_window {
+            return false;
+        }
+        let asked = std::time::Instant::now();
+        let mut last = self.renewed.lock().await;
+        if let Some((at, ok)) = *last
+            && asked.duration_since(at) < std::time::Duration::from_secs(60)
+        {
+            return ok;
+        }
+        let ok = match crate::signin::refresh().await {
+            Ok(text) => {
+                let cookies = parse_netscape_cookies(&text);
+                let key = session_key(&cookies);
+                let ok = key.is_some() && crate::config::write_private(&self.cookies_file, text.as_bytes()).is_ok();
+                if ok {
+                    *self.cookies.lock().unwrap() = cookies;
+                    *self.sapisid.lock().unwrap() = key;
+                }
+                ok
+            }
+            Err(_) => false,
+        };
+        *last = Some((std::time::Instant::now(), ok));
+        ok
     }
 
     fn cookie_header(&self) -> String {
@@ -96,7 +151,7 @@ impl YouTube {
     }
 
     pub fn is_signed_in(&self) -> bool {
-        self.sapisid.is_some()
+        self.sapisid.lock().unwrap().is_some()
     }
 
     async fn post(&self, endpoint: &str, body: Value, query: &[(&str, &str)]) -> Result<Value> {
@@ -104,7 +159,16 @@ impl YouTube {
     }
 
     /// `account`: the answer only means something signed in, so a signed-out answer is an error.
-    async fn post_as(&self, endpoint: &str, mut body: Value, query: &[(&str, &str)], account: bool) -> Result<Value> {
+    /// A turned-down sign-in is renewed once and the request asked again.
+    async fn post_as(&self, endpoint: &str, body: Value, query: &[(&str, &str)], account: bool) -> Result<Value> {
+        match self.send(endpoint, body.clone(), query, account).await {
+            Err(e) if e.is::<Refused>() && self.renew().await => self.send(endpoint, body, query, account).await,
+            Err(e) if e.is::<Refused>() => Err(anyhow!("{e} Run `hum login youtube` again.")),
+            r => r,
+        }
+    }
+
+    async fn send(&self, endpoint: &str, mut body: Value, query: &[(&str, &str)], account: bool) -> Result<Value> {
         body["context"] = json!({
             "client": { "clientName": "WEB_REMIX", "clientVersion": CLIENT_VERSION, "hl": "en" },
             "user": {}
@@ -121,7 +185,8 @@ impl YouTube {
             .header("X-Goog-AuthUser", "0")
             .header("Cookie", self.cookie_header())
             .json(&body);
-        if let Some(sapisid) = &self.sapisid {
+        let key = self.sapisid.lock().unwrap().clone();
+        if let Some(sapisid) = &key {
             req = req.header("Authorization", sapisid_hash(sapisid));
         }
         let resp = req.send().await?;
@@ -130,15 +195,15 @@ impl YouTube {
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
             if status.as_u16() == 401 || status.as_u16() == 403 {
-                bail!("YouTube Music rejected the cookies ({status}). Run `hum login youtube` again.");
+                return Err(Refused(format!("YouTube Music rejected the cookies ({status}).")).into());
             }
             bail!("YouTube Music {endpoint}: {status} {}", text.chars().take(200).collect::<String>());
         }
         let v: Value = resp.json().await?;
         // An expired sign-in gets no error: YouTube Music answers as if signed out, with an empty
         // library. Its tracking params still say so.
-        if account && self.sapisid.is_some() && answered_signed_out(&v) {
-            bail!("YouTube Music no longer accepts the sign-in. Run `hum login youtube` again.");
+        if account && key.is_some() && answered_signed_out(&v) {
+            return Err(Refused("YouTube Music no longer accepts the sign-in.".into()).into());
         }
         Ok(v)
     }

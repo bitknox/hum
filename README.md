@@ -70,7 +70,9 @@ hum
 ```
 
 The YouTube Music window needs Chrome, Edge, Brave or Chromium. With another browser, copy its
-sign-in instead: `hum login youtube --browser firefox`, or safari, zen and others.
+sign-in instead: `hum login youtube --browser firefox`, or safari, zen and others. A sign-in from
+the window renews itself: once an hour, and whenever YouTube Music turns it down, hum opens YouTube
+Music in that window's profile for a few seconds, out of sight, as a browser would.
 
 hum downloads Soloist from Spotify the first time it starts, and again before each build expires.
 Update hum the way you installed it. Once a day it asks GitHub whether a newer release is out, and

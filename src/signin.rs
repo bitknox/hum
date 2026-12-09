@@ -77,12 +77,31 @@ pub async fn sign_in() -> Result<String> {
         let _ = window.kill().await;
     }
 
-    let cookies = read_cookies(&browser, &profile).await?;
+    let cookies = read_cookies(&browser, &profile, None).await?;
     if !signed_in(&cookies) {
         bail!("the sign-in window saved no YouTube Music sign-in. Run `hum login youtube` again.");
     }
     Ok(netscape(&cookies))
 }
+
+/// Google's session cookies only last a few hours unless a browser renews them. This starts the
+/// sign-in profile headless with YouTube Music open, so the browser renews them as it would for
+/// you, and returns the renewed cookies. No window, and no sign-in: the profile already has one.
+pub async fn refresh() -> Result<String> {
+    let browser = browser()?;
+    let profile = profile_dir();
+    if !saved_sign_in(&profile) {
+        bail!("hum's sign-in window has no YouTube Music sign-in to renew");
+    }
+    let cookies = read_cookies(&browser, &profile, Some(RENEW)).await?;
+    if !signed_in(&cookies) {
+        bail!("Google signed the window out. Run `hum login youtube` again.");
+    }
+    Ok(netscape(&cookies))
+}
+
+/// The page the profile opens to renew its session, and how long it gets.
+const RENEW: (&str, Duration) = ("https://music.youtube.com/", Duration::from_secs(12));
 
 /// Whether the profile's cookie database holds a youtube.com sign-in yet. Names only.
 fn saved_sign_in(profile: &Path) -> bool {
@@ -105,8 +124,9 @@ fn saved_sign_in(profile: &Path) -> bool {
     count("LOGIN_INFO") > 0 && count("SAPISID") > 0
 }
 
-/// Start the profile headless and ask it for every cookie. No page is open, so nothing signs in.
-async fn read_cookies(browser: &Path, profile: &Path) -> Result<Vec<Value>> {
+/// Start the profile headless and ask it for every cookie. With `open`, that page loads first and
+/// has the given time to run; without it no page opens.
+async fn read_cookies(browser: &Path, profile: &Path, open: Option<(&str, Duration)>) -> Result<Vec<Value>> {
     let port_file = profile.join("DevToolsActivePort");
     let _ = std::fs::remove_file(&port_file);
     let mut child = tokio::process::Command::new(browser)
@@ -114,7 +134,8 @@ async fn read_cookies(browser: &Path, profile: &Path) -> Result<Vec<Value>> {
         .args(crate::platform::chromium_store_args())
         // Port 0: the browser picks a free one and writes it to DevToolsActivePort.
         .args(["--headless=new", "--remote-debugging-port=0", "--remote-allow-origins=http://127.0.0.1"])
-        .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "about:blank"])
+        .args(["--no-first-run", "--no-default-browser-check", "--disable-sync"])
+        .arg(open.map_or("about:blank", |(page, _)| page))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -123,6 +144,9 @@ async fn read_cookies(browser: &Path, profile: &Path) -> Result<Vec<Value>> {
         .with_context(|| format!("couldn't start {}", browser.display()))?;
 
     let ws = devtools_url(&port_file).await?;
+    if let Some((_, time)) = open {
+        tokio::time::sleep(time).await;
+    }
     let (mut sock, _) = tokio_tungstenite::connect_async(ws.as_str()).await.context("couldn't read the sign-in")?;
     sock.send(Message::text(json!({ "id": 1, "method": "Storage.getCookies" }).to_string())).await?;
     let reply = loop {

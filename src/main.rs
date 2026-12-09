@@ -218,6 +218,13 @@ fn main() {
             println!("still listed after removing: {}", after.iter().any(|c| c.id == list.id));
             Ok(())
         }),
+        // Renews the YouTube Music sign-in from hum's sign-in profile, headless, and saves it.
+        ["__yt_refresh"] => block(async {
+            let text = signin::refresh().await?;
+            config::write_private(&config::Config::load()?.cookies_path(), text.as_bytes())?;
+            println!("renewed");
+            Ok(())
+        }),
         ["__yt_count", id] => block(async {
             // Reads only: how many songs hum reads from a playlist or album.
             let cfg = config::Config::load()?;

@@ -1025,7 +1025,23 @@ impl App {
         self.yt_err = None;
         if self.cfg.youtube.enabled {
             match YouTube::new(&self.cfg.cookies_path()) {
-                Ok(y) if y.is_signed_in() => self.yt = Some(Arc::new(y)),
+                Ok(y) if y.is_signed_in() => {
+                    let yt = Arc::new(y);
+                    // Google ends a session after about two hours unless a browser renews it, and
+                    // mpv and yt-dlp play from the cookie file without hum noticing. So the
+                    // sign-in renews every hour while hum runs. Stops when this client goes.
+                    if !cfg!(test) && tokio::runtime::Handle::try_current().is_ok() {
+                        let weak = Arc::downgrade(&yt);
+                        tokio::spawn(async move {
+                            loop {
+                                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                                let Some(yt) = weak.upgrade() else { break };
+                                yt.renew().await;
+                            }
+                        });
+                    }
+                    self.yt = Some(yt);
+                }
                 Ok(_) => {
                     self.yt_err = Some(PageError {
                         title: "Your YouTube cookies are signed out.".into(),
