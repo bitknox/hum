@@ -271,7 +271,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     status_line(f.buffer_mut(), app, Rect::new(margin, h - 1, w - 2 * margin, 1));
 
     if app.help {
-        let (hw, hh) = (60, 18);
+        let (hw, hh) = (64, 20);
         let r = Rect::new(w.saturating_sub(hw) / 2, h.saturating_sub(hh) / 2, hw, hh).intersection(area);
         f.render_widget(Clear, r);
         help(f.buffer_mut(), r, &t);
@@ -287,9 +287,54 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         if let Some(c) = song_menu(f.buffer_mut(), r, app) {
             f.set_cursor_position(c);
         }
+    } else if let Some(p) = &app.devices {
+        let rows = p.list.as_ref().map_or(1, |l| l.len().max(1));
+        let (mw, mh) = (56, (rows as u16 + 5).min(h.saturating_sub(4)));
+        let r = Rect::new(w.saturating_sub(mw) / 2, h.saturating_sub(mh) / 2, mw, mh).intersection(area);
+        f.render_widget(Clear, r);
+        device_picker(f.buffer_mut(), r, app, p);
     } else if let Some(c) = cursor {
         f.set_cursor_position(c);
     }
+}
+
+/// `c`: where Spotify plays, to move it.
+fn device_picker(buf: &mut Buffer, r: Rect, app: &App, p: &crate::app::DevicePicker) {
+    let t = &app.theme;
+    let end = r.right() - 3;
+    pane(buf, r, t, Some("Play on"), None, true);
+    let y0 = r.y + 2;
+    let Some(list) = &p.list else {
+        put(buf, r.x + 3, y0, &format!("{} Finding your devices", app.spinner()), end, t.dim());
+        return;
+    };
+    if list.is_empty() {
+        put(buf, r.x + 3, y0, "Spotify sees no devices", end, t.dim());
+    }
+    let room = r.height.saturating_sub(5).max(1) as usize;
+    let offset = p.sel.saturating_sub(room - 1);
+    for (i, d) in list.iter().enumerate().skip(offset).take(room) {
+        let y = y0 + (i - offset) as u16;
+        let hot = i == p.sel;
+        if hot {
+            put(buf, r.x + 1, y, "▌", end, t.of(t.accent));
+        }
+        let kind = match d.kind.as_str() {
+            "SMARTPHONE" => "phone".to_string(),
+            "TV" | "" => d.kind.clone(),
+            k => k.to_lowercase(),
+        };
+        let here = d.name == app.cfg.spotify.device_name;
+        let note = match (d.playing, here) {
+            (true, _) => "playing".to_string(),
+            (false, true) => "this hum".to_string(),
+            _ => kind,
+        };
+        let right = rput(buf, end, y, &note, if d.playing { t.of(t.secondary) } else { t.dim() });
+        let style = if hot { t.bold(t.accent) } else { t.of(t.fg) };
+        put(buf, r.x + 3, y, &trunc(&d.name, right.saturating_sub(r.x + 5)), right, style);
+    }
+    hints(buf, end, r.bottom() - 2, &[("enter", "play there"), ("esc", "close")], t);
 }
 
 /// What `m` offers for a song, over whatever is on screen. Returns where the text cursor goes
@@ -1274,8 +1319,9 @@ fn help(buf: &mut Buffer, r: Rect, t: &Theme) {
         ("/", Some("search")),
         ("ctrl f", Some("find in this list")),
         ("a", Some("add to queue")),
-        ("d", Some("remove (twice for liked, lists)")),
-        ("J  K", Some("move down / up the queue")),
+        ("d", Some("remove")),
+        ("J  K", Some("move in the queue")),
+        ("c", Some("play on a device")),
         ("m", Some("artist, radio, playlist")),
         ("R", Some("reload")),
     ];

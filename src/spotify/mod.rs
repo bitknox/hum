@@ -38,6 +38,32 @@ pub const DJ: &str = "spotify:playlist:37i9dQZF1EYkqdzj48dyYq";
 
 const META_BATCH: usize = 100;
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    /// What Spotify calls it: COMPUTER, SMARTPHONE, SPEAKER, TV and so on.
+    pub kind: String,
+    pub playing: bool,
+}
+
+fn devices_from(cluster: &Value) -> Vec<Device> {
+    let active = cluster["active_device_id"].as_str().unwrap_or("");
+    let mut all: Vec<Device> = cluster["devices"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(id, d)| Device {
+            id: id.clone(),
+            name: d["name"].as_str().unwrap_or(id).to_string(),
+            kind: d["device_type"].as_str().unwrap_or("").to_string(),
+            playing: id == active,
+        })
+        .collect();
+    all.sort_by(|a, b| b.playing.cmp(&a.playing).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    all
+}
+
 pub struct Spotify {
     session: Mutex<Session>,
 }
@@ -227,6 +253,23 @@ impl Spotify {
         // Sent once: a retry could add the song twice.
         self.s().await?.spclient().post_playlist_changes(&list, &changes).await.map_err(err)?;
         Ok(true)
+    }
+
+    /// The account's Spotify Connect devices, the playing one first.
+    pub async fn devices(&self) -> Result<Vec<Device>> {
+        let s = self.s().await?;
+        let mut headers = http::HeaderMap::new();
+        headers.insert(http::header::ACCEPT, http::HeaderValue::from_static("application/json"));
+        let b = s.spclient().request(&http::Method::GET, "/connect-state/v1/cluster", Some(headers), None).await;
+        let v: Value = serde_json::from_slice(&b.map_err(err)?).context("Spotify's list of devices")?;
+        Ok(devices_from(&v))
+    }
+
+    /// Moves what the account plays to a device, from whichever plays it now.
+    pub async fn play_on(&self, to: &str, from: Option<&str>) -> Result<()> {
+        let s = self.s().await?;
+        s.spclient().transfer(from.unwrap_or(to), to, None).await.map_err(err)?;
+        Ok(())
     }
 
     /// Takes the `nth` (from 0) appearance of a song out of a playlist.
@@ -665,6 +708,22 @@ fn plain_text(html: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn devices_come_from_the_cluster_with_the_playing_one_first() {
+        let v = json!({
+            "active_device_id": "b",
+            "devices": {
+                "a": { "name": "Laptop", "device_type": "COMPUTER" },
+                "b": { "name": "Phone", "device_type": "SMARTPHONE" },
+                "c": { "name": "hum", "device_type": "SPEAKER" },
+            },
+        });
+        let d = devices_from(&v);
+        assert_eq!(d.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Phone", "hum", "Laptop"]);
+        assert!(d[0].playing && !d[1].playing);
+        assert!(devices_from(&json!({})).is_empty());
+    }
 
     #[test]
     fn descriptions_lose_links_and_escapes() {

@@ -137,6 +137,21 @@ fn main() {
             }
             Ok(())
         }),
+        ["__devices", rest @ ..] => block(async {
+            // The account's Spotify Connect devices; with a name, moves playback there.
+            let sp = spotify::Spotify::connect().await?;
+            let all = sp.devices().await?;
+            for d in &all {
+                println!("{} | {} | playing {}", d.name, d.kind, d.playing);
+            }
+            if let [name] = rest {
+                let Some(to) = all.iter().find(|d| d.name == *name) else { bail!("no such device") };
+                let from = all.iter().find(|d| d.playing).map(|d| d.id.as_str());
+                sp.play_on(&to.id, from).await?;
+                println!("moved to {name}");
+            }
+            Ok(())
+        }),
         ["__playlist_test", "spotify"] => block(async {
             // Writes: makes "hum test" with a liked song, adds a second, tries the first again,
             // reads it back, takes the first out, then takes the playlist out of the account's

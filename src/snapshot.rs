@@ -478,6 +478,23 @@ pub fn run(dir: &Path) -> Result<()> {
     demo_picker(&mut app, Some("Late night"));
     shot("picker-name-120x30", &mut app, 120, 30)?;
     app.menu = None;
+    let device = |name: &str, kind: &str, playing: bool| crate::spotify::Device {
+        id: name.into(),
+        name: name.into(),
+        kind: kind.into(),
+        playing,
+    };
+    app.devices = Some(crate::app::DevicePicker {
+        list: Some(vec![
+            device("Pixel 8", "SMARTPHONE", true),
+            device("hum", "SPEAKER", false),
+            device("Kitchen", "SPEAKER", false),
+            device("Living room TV", "TV", false),
+        ]),
+        sel: 1,
+    });
+    shot("devices-120x30", &mut app, 120, 30)?;
+    app.devices = None;
     demo_artist(&mut app);
     app.stack.push(PageKey::Artist(Source::YouTube, slug("Sigur Rós")));
     shot("artist-120x30", &mut app, 120, 30)?;

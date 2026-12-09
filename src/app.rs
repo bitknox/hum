@@ -9,7 +9,7 @@ use crate::player::soloist::Soloist;
 use crate::player::{Events, Kind, PlayerEvent, SoloistState};
 use crate::queue::{Queue, Repeat};
 use crate::settings::{Job, Settings};
-use crate::spotify::Spotify;
+use crate::spotify::{Device, Spotify};
 use crate::theme::Theme;
 use crate::youtube::YouTube;
 use anyhow::Result;
@@ -243,6 +243,9 @@ pub enum AppMsg {
     /// A song or playlist taken out of a list on its service: the list, the row it was, the id,
     /// and what to say.
     Removed(PageKey, usize, String, Result<String, String>),
+    Devices(Result<Vec<Device>, String>),
+    /// Playback moved to the named device, or didn't.
+    MovedTo(String, Result<(), String>),
     Art(String, Result<image::DynamicImage, String>),
     Job(Job, Result<String, String>),
     SpotifyName(String),
@@ -418,6 +421,13 @@ fn findable(row: &Row) -> Option<String> {
 }
 
 /// The playlists a song can go into. Row 0 makes a new one; row i + 1 is `lists[i]`.
+/// `c`: the account's Spotify Connect devices, to move playback to one.
+pub struct DevicePicker {
+    /// None while they load.
+    pub list: Option<Vec<Device>>,
+    pub sel: usize,
+}
+
 pub struct ListPicker {
     /// Each with whether it holds the song already. None while they load.
     pub lists: Option<Vec<(Collection, bool)>>,
@@ -504,6 +514,7 @@ pub struct App {
     pub help: bool,
     /// The song menu, while it is open.
     pub menu: Option<SongMenu>,
+    pub devices: Option<DevicePicker>,
     pub find: Option<Find>,
     /// The row `d` was pressed on once, and when: a second press takes it out.
     removing: Option<(PageKey, usize, Instant)>,
@@ -622,6 +633,7 @@ impl App {
             menu: None,
             find: None,
             removing: None,
+            devices: None,
             restored: None,
             seek_on_start: None,
             saved: (Instant::now(), 0),
@@ -2139,6 +2151,21 @@ impl App {
                 }
                 Err(e) => self.say(Kind::Error, e),
             },
+            AppMsg::Devices(r) => match r {
+                Ok(list) => {
+                    if let Some(d) = &mut self.devices {
+                        d.list = Some(list);
+                    }
+                }
+                Err(e) => {
+                    self.devices = None;
+                    self.say(Kind::Error, e);
+                }
+            },
+            AppMsg::MovedTo(name, r) => match r {
+                Ok(()) => self.say(Kind::Ok, format!("Playing on {name}")),
+                Err(e) => self.say(Kind::Error, e),
+            },
             AppMsg::Enqueue(title, r) => match r {
                 Ok(tracks) if !tracks.is_empty() => {
                     let n = tracks.len();
@@ -2225,6 +2252,10 @@ impl App {
         }
         if self.menu.is_some() {
             self.menu_key(k);
+            return;
+        }
+        if self.devices.is_some() {
+            self.devices_key(k);
             return;
         }
         if self.find.is_some() {
@@ -2322,6 +2353,7 @@ impl App {
                 self.say(Kind::Info, if self.cfg.bars { "Bars on" } else { "Bars off" });
             }
             KeyCode::Char('v') => self.full = true,
+            KeyCode::Char('c') => self.open_devices(),
             KeyCode::Char('m') => match self.menu_song() {
                 Some(t) => self.menu = SongMenu::new(t),
                 None if self.full => self.say(Kind::Info, "Nothing is playing"),
@@ -2588,6 +2620,61 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    fn open_devices(&mut self) {
+        let Some(sp) = self.sp.clone() else {
+            self.say(Kind::Info, "Sign in to Spotify to play on your other devices.");
+            return;
+        };
+        self.devices = Some(DevicePicker { list: None, sel: 0 });
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let _ = tx.send(AppMsg::Devices(sp.devices().await.map_err(|e| first_line(&e))));
+        });
+    }
+
+    fn devices_key(&mut self, k: KeyEvent) {
+        let Some(p) = &mut self.devices else { return };
+        let n = p.list.as_ref().map_or(0, Vec::len);
+        match k.code {
+            KeyCode::Char('j') | KeyCode::Down => p.sel = (p.sel + 1).min(n.saturating_sub(1)),
+            KeyCode::Char('k') | KeyCode::Up => p.sel = p.sel.saturating_sub(1),
+            KeyCode::Enter => {
+                let chosen = p.list.as_ref().and_then(|l| l.get(p.sel).cloned());
+                let from = p.list.as_ref().and_then(|l| l.iter().find(|d| d.playing)).map(|d| d.id.clone());
+                self.devices = None;
+                if let Some(d) = chosen {
+                    self.play_on(d, from);
+                }
+            }
+            KeyCode::Esc | KeyCode::Char('c') => self.devices = None,
+            KeyCode::Char('q') => self.quit = true,
+            _ => {}
+        }
+    }
+
+    /// This hum is Soloist, which takes over by itself; any other device is asked through Spotify.
+    fn play_on(&mut self, d: Device, from: Option<String>) {
+        let here = d.name == self.cfg.spotify.device_name;
+        if here && let Some(s) = &self.soloist {
+            if let Some(m) = &self.mpv {
+                m.stop();
+            }
+            s.activate();
+            self.say(Kind::Ok, "Playing here");
+            return;
+        }
+        if d.playing {
+            self.say(Kind::Info, format!("{} is playing already", d.name));
+            return;
+        }
+        let Some(sp) = self.sp.clone() else { return };
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let r = sp.play_on(&d.id, from.as_deref()).await.map_err(|e| first_line(&e));
+            let _ = tx.send(AppMsg::MovedTo(d.name, r));
+        });
     }
 
     fn shift_selected(&mut self, up: bool) {

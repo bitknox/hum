@@ -32,6 +32,8 @@ enum Cmd {
     Prev,
     Shuffle(bool),
     Repeat(Repeat),
+    /// Become the account's playing device, taking over what plays elsewhere.
+    Activate,
 }
 
 pub struct Soloist {
@@ -131,6 +133,9 @@ impl Soloist {
     }
     pub fn repeat(&self, r: Repeat) {
         let _ = self.tx.send(Cmd::Repeat(r));
+    }
+    pub fn activate(&self) {
+        let _ = self.tx.send(Cmd::Activate);
     }
 }
 
@@ -406,6 +411,7 @@ impl Session {
             }
             Cmd::Volume(v) => json!({ "type": "command", "command": "set_volume", "volume": v.min(100) }),
             Cmd::Next => cmd("skip_next"),
+            Cmd::Activate => cmd("activate"),
             Cmd::Prev => cmd("skip_prev"),
             Cmd::Shuffle(on) => json!({ "type": "command", "command": "set_shuffle", "enabled": on }),
             Cmd::Repeat(r) => {
