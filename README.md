@@ -20,7 +20,7 @@
 
 <img src="docs/assets/readme/hero.webp" width="884" alt="hum in a wide terminal: the cover of Ágætis byrjun by Sigur Rós on the left with Svefn-g-englar playing from Spotify, and Spotify's liked songs on the right">
 
-<sub>Real songs and covers. The album art belongs to the artists and their labels.</sub>
+<sub>Album art © the artists and their labels.</sub>
 
 </div>
 
