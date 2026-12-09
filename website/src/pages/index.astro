@@ -10,6 +10,14 @@ import hero from "../../../docs/assets/readme/hero.webp";
 import nowPlaying from "../../../docs/assets/readme/now-playing.webp";
 import madeForYou from "../../../docs/assets/readme/made-for-you.webp";
 import narrow from "../../../docs/assets/readme/narrow.webp";
+import cargo from "../../../Cargo.toml?raw";
+
+const version = cargo.match(/^version = "(.+)"/m)![1];
+// Where the window sits in a screenshot: tools/readme-shots.sh frames it 28px in, taken at 2x.
+// Until the picture loads, a block of the window's colour holds its place (see .shot img).
+const win = (img: { width: number; height: number }) =>
+  `--mx: ${((56 / img.width) * 100).toFixed(3)}%; --my: ${((56 / img.height) * 100).toFixed(3)}%`;
+const loaded = "this.dataset.loaded = ''";
 
 const title = "hum, music without the bloat";
 const description =
@@ -39,6 +47,9 @@ const mark =
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:image" content={og} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="hum's wordmark, Music without the bloat, and hum playing Spotify's liked songs in a terminal" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <script is:inline>document.documentElement.classList.add("js");</script>
@@ -81,10 +92,10 @@ const mark =
         <div class="wrap">
           <div class="stage">
             <figure class="shot stage__back">
-              <Image src={hero} widths={[880, 1320, 1760, 2722]} sizes="(max-width: 720px) 100vw, 880px" loading="eager" fetchpriority="high" alt="hum in a wide terminal: the cover of Ágætis byrjun by Sigur Rós on the left with Svefn-g-englar playing from Spotify, and Spotify's liked songs on the right" />
+              <Image src={hero} style={win(hero)} onload={loaded} onerror={loaded} widths={[880, 1320, 1760, 2722]} sizes="(max-width: 720px) 100vw, 880px" loading="eager" fetchpriority="high" alt="hum in a wide terminal: the cover of Ágætis byrjun by Sigur Rós on the left with Svefn-g-englar playing from Spotify, and Spotify's liked songs on the right" />
             </figure>
             <figure class="shot stage__front">
-              <Image src={nowPlaying} widths={[520, 780, 1040, 1560]} sizes="(max-width: 720px) 80vw, 520px" loading="eager" alt="The now playing view: the Dummy cover large in the middle, Glory Box by Portishead, its progress and the volume" />
+              <Image src={nowPlaying} style={win(nowPlaying)} onload={loaded} onerror={loaded} widths={[520, 780, 1040, 1560]} sizes="(max-width: 720px) 80vw, 520px" loading="eager" alt="The now playing view: the Dummy cover large in the middle, Glory Box by Portishead, its progress and the volume" />
             </figure>
             <div class="strip" role="img" aria-label="Glory Box by Portishead, playing">
               <span class="strip__song"><b>Glory Box</b> <span class="c">Portishead</span></span>
@@ -99,7 +110,7 @@ const mark =
               <p class="body">Daily Mixes, Discover Weekly and the DJ, next to your YouTube Music library.</p>
             </div>
             <figure class="shot bleed">
-              <Image src={madeForYou} widths={[720, 1080, 1440, 2216]} sizes="(max-width: 720px) 100vw, 900px" alt="Spotify's Made For You in hum: shelves of mixes, the DJ, Discover Weekly and Release Radar" />
+              <Image src={madeForYou} style={win(madeForYou)} onload={loaded} onerror={loaded} widths={[720, 1080, 1440, 2216]} sizes="(max-width: 720px) 100vw, 900px" alt="Spotify's Made For You in hum: shelves of mixes, the DJ, Discover Weekly and Release Radar" />
             </figure>
           </div>
         </div>
@@ -109,11 +120,12 @@ const mark =
         <div class="split">
           <div class="split__text">
             <h2 class="title">Leave it open all day.</h2>
-            <p class="body">One 18 MB program, written in Rust. Next to no CPU while it waits. No account, and no server of its own.</p>
+            <p class="body">A 10 MB download, written in Rust. Next to no CPU while it waits. No account, and no server of its own.</p>
           </div>
-          <div class="hum-command meter"><pre><code><span class="c">$</span> <span class="typed">ps -o rss,%cpu,comm -p $(pgrep -x hum)</span>
+          <div class="hum-command meter"><pre><code><span class="c">$</span> <span class="typed">ps -o rss,%cpu,comm -p $(pgrep -x hum)</span><span class="cursor cursor--typing"></span>
 <span class="out">   RSS  %CPU COMM
- 32432   0.5 hum</span></code></pre></div>
+ 32432   0.5 hum</span>
+<span class="prompt"><span class="c">$</span> <span class="cursor"></span></span></code></pre></div>
         </div>
       </section>
 
@@ -124,7 +136,7 @@ const mark =
           <span class="pane__title">platforms</span>
           <div class="split split--flip">
             <figure class="shot">
-              <Image src={narrow} widths={[540, 810, 1080, 1610]} sizes="(max-width: 720px) 100vw, 540px" alt="hum in a narrow terminal: the queue, with the player as a strip along the bottom" />
+              <Image src={narrow} style={win(narrow)} onload={loaded} onerror={loaded} widths={[540, 810, 1080, 1610]} sizes="(max-width: 720px) 100vw, 540px" alt="hum in a narrow terminal: the queue, with the player as a strip along the bottom" />
             </figure>
             <div class="split__text">
               <h2 class="display platforms-title"><span class="ln">macOS,</span> <span class="ln">Linux,</span> <span class="ln">Windows.</span></h2>
@@ -151,14 +163,29 @@ hum</code></pre><CopyButton /></div>
           <div class="row">
             <a class="hum-header__mark" href="/" aria-label="hum, home"><svg viewBox="20 30 358 132" aria-hidden="true"><path d={mark}></path></svg></a>
             <nav aria-label="Footer">
+              <a href={`https://github.com/bitknox/hum/releases/tag/v${version}`}>hum {version}</a>
               <a href="https://github.com/bitknox/hum">Source</a>
               <a href="https://github.com/bitknox/hum/issues">Issues</a>
               <a href="https://github.com/bitknox/hum/blob/main/LICENSE">MIT licence</a>
+              <button class="keys-hint" type="button" aria-haspopup="dialog"><kbd class="hum-key">?</kbd> keys</button>
             </nav>
           </div>
           <p class="small">hum isn't made by, or connected with, Spotify or Google. It uses APIs that aren't public, so a change on their side can break part of it until hum catches up.</p>
         </footer>
       </div>
+
+      <!-- hum's own help, for the page: the same keys work here. -->
+      <dialog class="keys" aria-label="Keys">
+        <div class="pane keys__pane">
+          <span class="pane__title">keys</span>
+          <dl class="hum-keys">
+            <dt><kbd class="hum-key">←</kbd><kbd class="hum-key">→</kbd></dt><dd>choose your system</dd>
+            <dt><kbd class="hum-key">c</kbd></dt><dd>copy the install command</dd>
+            <dt><kbd class="hum-key">?</kbd></dt><dd>these keys</dd>
+            <dt><kbd class="hum-key">esc</kbd></dt><dd>close</dd>
+          </dl>
+        </div>
+      </dialog>
     </div>
 
     <script>
@@ -256,6 +283,36 @@ hum</code></pre><CopyButton /></div>
       }
       io.observe(stage);
       addEventListener("scroll", past, { passive: true });
+
+      // hum's keys on the page. ? shows them, as in hum; Esc closes the sheet (the dialog's own).
+      const sheet = document.querySelector<HTMLDialogElement>(".keys")!;
+      const install = document.getElementById("install")!;
+      const toggleKeys = () => (sheet.open ? sheet.close() : sheet.showModal());
+      document.querySelector(".keys-hint")!.addEventListener("click", toggleKeys);
+      sheet.addEventListener("click", (e) => e.target === sheet && sheet.close());
+      const inView = (el: Element) => {
+        const r = el.getBoundingClientRect();
+        return r.bottom > 0 && r.top < innerHeight;
+      };
+      addEventListener("keydown", (e) => {
+        const at = e.target as HTMLElement;
+        if (e.metaKey || e.ctrlKey || e.altKey || at.closest("input, textarea, select, [contenteditable]")) return;
+        if (e.key === "?") {
+          e.preventDefault();
+          toggleKeys();
+        } else if (sheet.open) {
+          return;
+        } else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !at.closest("[role=tab]") && inView(install)) {
+          // A focused tab moves itself (above).
+          e.preventDefault();
+          const i = tabs.findIndex((t) => t.getAttribute("aria-selected") === "true");
+          choose(tabs[(i + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length]);
+        } else if (e.key === "c") {
+          // Copy the chosen system's command, and bring it into view to show it was copied.
+          install.querySelector<HTMLButtonElement>("[role=tabpanel]:not([hidden]) .hum-command__copy")!.click();
+          if (!inView(install)) install.scrollIntoView({ block: "start" });
+        }
+      });
     </script>
   </body>
 </html>

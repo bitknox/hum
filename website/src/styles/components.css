@@ -25,6 +25,7 @@
 .hum-command pre {
   flex: 1; min-width: 0; margin: 0; padding: 6px 0; overflow-x: auto;
   font: 450 15px/24px var(--font-mono); color: var(--ink); white-space: pre;
+  scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent;
 }
 .hum-command .c { color: var(--ink-dim); }
 .hum-command__copy {

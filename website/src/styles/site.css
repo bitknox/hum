@@ -38,8 +38,9 @@ html { background: var(--ground); }
 @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
 /* The header's Install link lands with the systems' tabs a little below the top edge. */
 #install { scroll-margin-top: var(--space-12); }
+html { scrollbar-color: var(--line-strong) var(--ground); }
 body { margin: 0; }
-.page { overflow-x: clip; background: var(--ground); color: var(--ink); font: 400 17px/27px var(--font-sans); -webkit-font-smoothing: antialiased; }
+.page { -webkit-tap-highlight-color: transparent; overflow-x: clip; background: var(--ground); color: var(--ink); font: 400 17px/27px var(--font-sans); -webkit-font-smoothing: antialiased; }
 .page ::selection { background: var(--select); color: var(--ink); }
 .wrap { max-width: 1120px; margin: 0 auto; padding-inline: max(var(--space-8), env(safe-area-inset-left, 0px)); }
 .page :where(a:not([class])) { color: var(--accent); text-underline-offset: 3px; }
@@ -50,10 +51,22 @@ body { margin: 0; }
 .lead { margin: 0; max-width: 34em; font-size: 20px; line-height: 30px; color: var(--ink-dim); }
 .body { margin: 0; max-width: 66ch; }
 .small { margin: 0; font-size: 14px; line-height: 21px; color: var(--ink-dim); }
+.body, .lead, .small { text-wrap: pretty; }
+/* Phones get no grey tap flash (above); each control dims while pressed instead. */
+.page :is(a, .platforms button, .keys-hint):active { opacity: 0.7; }
 
 .shot { margin: 0; }
 /* The screenshots carry their own shadow margin; this lines the window itself up with the text. */
 .shot img { display: block; width: 104.4%; max-width: none; height: auto; margin-inline: -2.2%; }
+/* Until it loads, a screenshot is a block of the window's colour where the window will be, and
+   the picture fades in over it. The block goes once the fade is done, so its square corners
+   never show past the window's round ones. --mx and --my come from the page. */
+.shot img {
+  background: linear-gradient(#0d121a, #0d121a) center / calc(100% - 2 * var(--mx, 0%)) calc(100% - 2 * var(--my, 0%)) no-repeat;
+  transition: opacity 0.5s ease, background-size 0s linear 0.5s;
+}
+.js .shot img:not([data-loaded]) { opacity: 0; }
+.shot img[data-loaded] { background-size: 0 0; }
 
 /* Hero and install */
 .hero { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-8); padding-block: var(--space-16) var(--space-12); }
@@ -150,6 +163,10 @@ body { margin: 0; }
 .band--deep + .band--plain { padding-top: calc(var(--space-16) + 9vw); }
 
 .meter pre { font-size: 17px; line-height: 28px; }
+/* A terminal's block cursor, waiting on the next prompt. */
+.meter .cursor { display: inline-block; width: 1ch; height: 1.1em; vertical-align: -0.2em; background: var(--ink); animation: blink 1.06s step-end infinite; }
+.meter .cursor--typing { display: none; }
+@keyframes blink { 50% { opacity: 0; } }
 
 /* One of hum's panes: a rounded border with its title set into the top line. */
 .pane { position: relative; border: 1px solid var(--line-strong); border-radius: var(--radius-window); padding: var(--space-16) var(--space-12); }
@@ -164,6 +181,17 @@ body { margin: 0; }
 .footer nav { display: flex; flex-wrap: wrap; gap: var(--space-6); font-size: 15px; }
 .footer nav a { color: var(--ink-dim); text-decoration: none; }
 .footer nav a:hover { color: var(--ink); }
+.keys-hint { all: unset; display: inline-flex; align-items: center; gap: var(--space-2); color: var(--ink-dim); cursor: pointer; }
+.keys-hint:hover { color: var(--ink); }
+.keys-hint:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 2px; }
+/* Keys need a keyboard. */
+@media not ((hover: hover) and (pointer: fine)) { .keys-hint { display: none; } }
+
+/* The key sheet: one of hum's panes, as hum's own help draws it. It appears at once, as in hum. */
+.keys { padding: 0; border: 0; background: none; color: var(--ink); max-width: calc(100vw - 2 * var(--space-4)); overflow: visible; }
+.keys:focus { outline: none; }
+.keys::backdrop { background: rgba(13, 18, 26, 0.6); }
+.keys__pane { min-width: min(320px, 100%); box-sizing: border-box; padding: var(--space-8) var(--space-8) var(--space-6); background: var(--ground); box-shadow: var(--shadow-window); }
 .footer .hum-header__mark svg { width: 64px; }
 .footer > .small { max-width: 640px; }
 
@@ -229,7 +257,11 @@ body { margin: 0; }
   .meter { view-timeline: --meter block; }
   .meter .typed { display: inline-block; vertical-align: bottom; overflow: hidden; white-space: pre; width: 38ch; animation: type steps(38, end) both; animation-timeline: --meter; animation-range: entry 100% cover 48%; }
   @keyframes type { from { width: 0; } }
-  .meter .out { animation: show linear both; animation-timeline: --meter; animation-range: cover 48% cover 54%; }
+  .meter .out, .meter .prompt { animation: show linear both; animation-timeline: --meter; animation-range: cover 48% cover 54%; }
+  /* While the command types, the cursor follows it; when the output shows, it moves down to the
+     new prompt. */
+  .meter .cursor--typing { display: inline-block; animation: blink 1.06s step-end infinite, gone linear both; animation-timeline: auto, --meter; animation-range: normal, cover 47% cover 48%; }
+  @keyframes gone { to { visibility: hidden; } }
   @keyframes show { from { opacity: 0; } }
 
   .platforms-title { view-timeline: --title block; }
@@ -250,4 +282,5 @@ body { margin: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .page *, .page *::before, .page *::after { animation: none !important; transition: none !important; }
+  .meter .cursor--typing { display: none; }
 }
