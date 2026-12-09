@@ -177,8 +177,8 @@ const mark =
               <span class="term__size" aria-hidden="true"></span>
             </div>
             <div class="term__edge" role="slider" tabindex="0" aria-label="hum's width in columns" aria-valuemin="80" aria-valuemax="150"><i></i></div>
+            <p class="small term__hint">Drag the window's edge.</p>
           </div>
-          <p class="small term__hint" hidden>Drag the window's edge.</p>
         </div>
       </section>
 
@@ -601,7 +601,6 @@ hum</code></pre><CopyButton /></div>
         const start = () => {
           pane.classList.add("has-term");
           term.hidden = false;
-          pane.querySelector<HTMLElement>(".term__hint")!.hidden = false;
           document.fonts.ready.then(() => {
             measure();
             new ResizeObserver(measure).observe(pane);

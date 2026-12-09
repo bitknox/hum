@@ -217,7 +217,7 @@ body { margin: 0; background: var(--ground); }
   .pane.has-term .split__text .body { max-width: 26em; }
   .term:not([hidden]) { display: block; }
   .term {
-    position: relative; margin-top: var(--space-12); max-width: 100%; user-select: none; -webkit-user-select: none;
+    position: relative; margin-block: var(--space-12) var(--space-12); max-width: 100%; user-select: none; -webkit-user-select: none;
     font: 450 12px/1 var(--font-mono); font-variant-ligatures: none; color: #e6e9ee;
     background: #0d121a; border-radius: var(--radius-window);
     box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), var(--shadow-window);
@@ -231,20 +231,22 @@ body { margin: 0; background: var(--ground); }
   .term__art { position: absolute; object-fit: cover; }
   .term__art[hidden] { display: none; }
   /* The edge to drag, wider than it looks. */
-  .term__edge { position: absolute; top: 0; bottom: 0; right: -32px; width: 32px; display: grid; place-items: center; cursor: ew-resize; touch-action: none; }
-  /* A grip just outside the window, in the accent at rest, so the window reads as one to
-     resize without anything moving. */
-  /* A grip just outside the window. Pointing at the window or the line under it turns it the
-     accent at once, the way the page's tabs and links answer. */
-  .term__edge i { --grip: var(--ink-dim); width: 8px; height: 56px; background: linear-gradient(to right, var(--grip) 0 3px, transparent 3px 5px, var(--grip) 5px 8px); }
-  .pane:has(.term:hover, .term__hint:hover) .term__edge i, .term__edge.held i { --grip: var(--accent); }
+  /* The handle: an accent tab on the window's right edge with grip lines cut into it, there
+     from the start. Pointing at the window lightens it at once; nothing moves or glows. */
+  .term__edge { position: absolute; top: 0; bottom: 0; right: -32px; width: 32px; display: grid; align-items: center; justify-items: start; cursor: ew-resize; touch-action: none; }
+  .term__edge i {
+    --tab: var(--accent); width: 18px; height: 72px; border-radius: 0 8px 8px 0;
+    background: linear-gradient(to right, transparent 6px, var(--ground) 6px 8px, transparent 8px 10px, var(--ground) 10px 12px, transparent 12px) center / 100% 28px no-repeat, var(--tab);
+  }
+  .term:hover .term__edge i, .term__edge.held i { --tab: color-mix(in srgb, var(--accent) 70%, white); }
+  /* The hint sits right under the handle. */
+  .term__hint { position: absolute; top: calc(100% + var(--space-3)); right: -18px; white-space: nowrap; font-family: var(--font-sans); }
   .win__bar .term__dims { margin-left: auto; font: 450 12px/1 var(--font-mono); }
   .term__edge:focus-visible { outline: none; }
   .term__edge:focus-visible i { outline: 2px solid var(--accent); outline-offset: 4px; }
   /* What a terminal shows while it resizes. */
   .term__size { position: absolute; left: 50%; top: 50%; translate: -50% -50%; padding: 6px 12px; border-radius: var(--radius-control); background: rgba(52, 58, 87, 0.92); color: #e8ebf3; font: 500 15px/20px var(--font-mono); opacity: 0; transition: opacity 0.3s ease; pointer-events: none; }
   .term__size.on { opacity: 1; transition: opacity 0.05s; }
-  .term__hint { margin-top: var(--space-4); }
 }
 
 .signin { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); max-width: 640px; padding-top: var(--space-24); }
