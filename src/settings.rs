@@ -30,6 +30,7 @@ pub enum Item {
     Theme,
     ScrollText,
     Lyrics,
+    LyricsMotion,
     Bars,
     Discord,
 }
@@ -58,6 +59,7 @@ pub const LINES: &[Line] = &[
     Line::Item(Item::Theme),
     Line::Item(Item::ScrollText),
     Line::Item(Item::Lyrics),
+    Line::Item(Item::LyricsMotion),
     Line::Item(Item::Bars),
     Line::Gap,
     Line::Header("DISCORD", None),
@@ -274,6 +276,10 @@ impl App {
                 let label = if self.cfg.lyrics { "On" } else { "Off" };
                 View { choice: true, ..view("Lyrics in now playing", label.to_string(), Tone::Plain) }
             }
+            Item::LyricsMotion => {
+                let label = if self.cfg.lyrics_motion { "On" } else { "Off" };
+                View { choice: true, ..view("Lyrics glide", label.to_string(), Tone::Plain) }
+            }
             Item::Bars => {
                 let label = if self.cfg.bars { "On" } else { "Off" };
                 View { choice: true, ..view("Bars under the cover", label.to_string(), Tone::Plain) }
@@ -393,6 +399,7 @@ impl App {
             | Item::Theme
             | Item::ScrollText
             | Item::Lyrics
+            | Item::LyricsMotion
             | Item::Bars
             | Item::Discord => self.cycle(item, 1),
             Item::YouTubeAccount => {
@@ -483,6 +490,10 @@ impl App {
                 self.persist(&["scroll_text"], self.cfg.scroll_text);
             }
             Item::Lyrics => self.toggle_lyrics(),
+            Item::LyricsMotion => {
+                self.cfg.lyrics_motion = !self.cfg.lyrics_motion;
+                self.persist(&["lyrics_motion"], self.cfg.lyrics_motion);
+            }
             Item::Bars => self.toggle_bars(),
             Item::Discord if !crate::discord::CLIENT_ID.is_empty() => {
                 self.cfg.discord = !self.cfg.discord;

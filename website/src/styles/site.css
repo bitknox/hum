@@ -35,8 +35,13 @@
 
 /* Page */
 html { background: var(--ground); }
-body { margin: 0; }
-.page { overflow-x: clip; background: var(--ground); color: var(--ink); font: 400 17px/27px var(--font-sans); -webkit-font-smoothing: antialiased; }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+/* The header's Install link lands with the systems' tabs a little below the top edge. */
+#install { scroll-margin-top: var(--space-12); }
+html { scrollbar-color: var(--line-strong) var(--ground); }
+/* Safari 26 colours its tab bar from the body's background, not the theme-color tag. */
+body { margin: 0; background: var(--ground); }
+.page { -webkit-tap-highlight-color: transparent; overflow-x: clip; background: var(--ground); color: var(--ink); font: 400 17px/27px var(--font-sans); -webkit-font-smoothing: antialiased; }
 .page ::selection { background: var(--select); color: var(--ink); }
 .wrap { max-width: 1120px; margin: 0 auto; padding-inline: max(var(--space-8), env(safe-area-inset-left, 0px)); }
 .page :where(a:not([class])) { color: var(--accent); text-underline-offset: 3px; }
@@ -47,10 +52,22 @@ body { margin: 0; }
 .lead { margin: 0; max-width: 34em; font-size: 20px; line-height: 30px; color: var(--ink-dim); }
 .body { margin: 0; max-width: 66ch; }
 .small { margin: 0; font-size: 14px; line-height: 21px; color: var(--ink-dim); }
+.body, .lead, .small { text-wrap: pretty; }
+/* Phones get no grey tap flash (above); each control dims while pressed instead. */
+.page :is(a, .platforms button, .keys-hint):active { opacity: 0.7; }
 
 .shot { margin: 0; }
 /* The screenshots carry their own shadow margin; this lines the window itself up with the text. */
 .shot img { display: block; width: 104.4%; max-width: none; height: auto; margin-inline: -2.2%; }
+/* Until it loads, a screenshot is a block of the window's colour where the window will be, and
+   the picture fades in over it. The block goes once the fade is done, so its square corners
+   never show past the window's round ones. --mx and --my come from the page. */
+.shot img {
+  background: linear-gradient(#0d121a, #0d121a) center / calc(100% - 2 * var(--mx, 0%)) calc(100% - 2 * var(--my, 0%)) no-repeat;
+  transition: opacity 0.5s ease, background-size 0s linear 0.5s;
+}
+.js .shot img:not([data-loaded]) { opacity: 0; }
+.shot img[data-loaded] { background-size: 0 0; }
 
 /* Hero and install */
 .hero { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-8); padding-block: var(--space-16) var(--space-12); }
@@ -147,6 +164,60 @@ body { margin: 0; }
 .band--deep + .band--plain { padding-top: calc(var(--space-16) + 9vw); }
 
 .meter pre { font-size: 17px; line-height: 28px; }
+/* A terminal's block cursor, waiting on the next prompt. */
+.meter .cursor { display: inline-block; width: 1ch; height: 1.1em; vertical-align: -0.2em; background: var(--ink); animation: blink 1.06s step-end infinite; }
+.meter .cursor--typing { display: none; }
+@keyframes blink { 50% { opacity: 0; } }
+
+/* hum's now playing, drawn live in hum's own cells and colours: the cover's blue for the bars,
+   the sung line bold, what has been sung dim. One row is 22px; everything moves in whole rows
+   and cells, as in a terminal. */
+.leave { display: grid; gap: var(--space-12); }
+.leave__window { margin: 0; display: grid; gap: var(--space-4); }
+.win {
+  --bg: #0d121a; --fg: #e8ebf3; --dim: #858d9f; --quiet: #3a4256; --hi: #82a2ec; --tone: #5d86ea; --row: 22px;
+  overflow: hidden; border-radius: var(--radius-window); background: var(--bg); color: var(--fg);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), var(--shadow-window);
+  font: 450 14px/22px var(--font-mono); font-variant-ligatures: none;
+}
+.win__bar { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 14px; font: 13px/1 var(--font-sans); color: #8a93a3; }
+.win__bar i { width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; }
+.win__bar i:nth-child(2) { background: #febc2e; }
+.win__bar i:nth-child(3) { background: #28c840; }
+.win__bar span { margin-left: 6px; }
+.np { position: relative; height: calc(26 * var(--row)); }
+.np > * { position: absolute; margin: 0; }
+.np__src { top: var(--row); right: 3ch; color: var(--dim); }
+.np__src b { color: #e06c6c; font-weight: 400; }
+.np__cover { top: var(--row); left: 27.5%; translate: -50% 0; width: calc(12 * var(--row)); height: calc(12 * var(--row)); }
+/* Each bar grows from the bottom in eighths of a row, as the block characters do in a terminal. */
+.np__bars { top: calc(13 * var(--row)); left: 27.5%; translate: -50% 0; display: flex; align-items: flex-end; gap: 1ch; height: calc(3 * var(--row)); }
+.np__bar { width: 1ch; height: calc(var(--e, 1) * var(--row) / 8); background: var(--tone); }
+.np__bar.base { background: var(--quiet); }
+.np__title { top: calc(17 * var(--row)); left: 0; width: 55%; text-align: center; }
+.np__title b { font-weight: 700; }
+.np__title span { color: var(--dim); }
+.np__time { top: calc(20 * var(--row)); left: 0; width: 55%; display: flex; justify-content: center; gap: 2ch; color: var(--dim); white-space: pre; }
+.np__played { color: var(--tone); }
+.np__rest { color: var(--quiet); }
+.np__vol { top: calc(22 * var(--row)); left: 0; width: 55%; text-align: center; color: var(--dim); }
+.np__lyrics { top: calc(3 * var(--row)); left: 55%; right: 4ch; height: calc(21 * var(--row)); overflow: hidden; }
+.np__note { position: absolute; top: calc(7 * var(--row)); left: 0; right: 0; margin: 0; color: var(--dim); }
+.np__note:empty { display: none; }
+.np__rows { transform: translateY(calc(var(--top, 0) * var(--row) * -1)); }
+.np__row { white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.np__row.past { color: var(--dim); }
+.np__row.now { font-weight: 700; }
+.np__hints { top: calc(24 * var(--row)); left: 3ch; right: 3ch; display: flex; justify-content: space-between; gap: 2ch; color: var(--dim); }
+.np__hints b { font-weight: 700; }
+.np__hints > span { display: flex; gap: 2ch; }
+.np__hints kbd { font: inherit; font-weight: 700; color: var(--hi); }
+/* l and b, as in hum: without lyrics the player centres in the whole window; without bars the
+   cover takes their three rows. */
+.np[data-lyrics="off"] .np__lyrics, .np[data-bars="off"] .np__bars { display: none; }
+.np[data-lyrics="off"] :is(.np__cover, .np__bars) { left: 50%; }
+.np[data-lyrics="off"] :is(.np__title, .np__time, .np__vol) { width: 100%; }
+.np[data-bars="off"] .np__cover { width: calc(15 * var(--row)); height: calc(15 * var(--row)); }
 
 /* One of hum's panes: a rounded border with its title set into the top line. */
 .pane { position: relative; border: 1px solid var(--line-strong); border-radius: var(--radius-window); padding: var(--space-16) var(--space-12); }
@@ -161,6 +232,17 @@ body { margin: 0; }
 .footer nav { display: flex; flex-wrap: wrap; gap: var(--space-6); font-size: 15px; }
 .footer nav a { color: var(--ink-dim); text-decoration: none; }
 .footer nav a:hover { color: var(--ink); }
+.keys-hint { all: unset; display: inline-flex; align-items: center; gap: var(--space-2); color: var(--ink-dim); cursor: pointer; }
+.keys-hint:hover { color: var(--ink); }
+.keys-hint:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 2px; }
+/* Keys need a keyboard. */
+@media not ((hover: hover) and (pointer: fine)) { .keys-hint { display: none; } }
+
+/* The key sheet: one of hum's panes, as hum's own help draws it. It appears at once, as in hum. */
+.keys { padding: 0; border: 0; background: none; color: var(--ink); max-width: calc(100vw - 2 * var(--space-4)); overflow: visible; }
+.keys:focus { outline: none; }
+.keys::backdrop { background: rgba(13, 18, 26, 0.6); }
+.keys__pane { min-width: min(320px, 100%); box-sizing: border-box; padding: var(--space-8) var(--space-8) var(--space-6); background: var(--ground); box-shadow: var(--shadow-window); }
 .footer .hum-header__mark svg { width: 64px; }
 .footer > .small { max-width: 640px; }
 
@@ -207,6 +289,18 @@ body { margin: 0; }
   .pane { padding: var(--space-12) var(--space-4) var(--space-8); }
   .pane__title { left: var(--space-4); }
   .platforms-title { font-size: 44px; line-height: 44px; }
+  .leave { gap: var(--space-8); }
+  .np { height: auto; display: grid; justify-items: center; padding: var(--row) 2ch calc(2 * var(--row)); }
+  .np > * { position: static; translate: none; }
+  .np__src { position: absolute; top: 0; right: 2ch; }
+  .np__cover { width: calc(8 * var(--row)); height: calc(8 * var(--row)); margin-top: var(--row); }
+  .np__title, .np__time, .np__vol { width: 100%; }
+  .np__title { margin-top: var(--row); }
+  .np__lyrics { position: relative; top: 0; left: 0; right: 0; order: 1; justify-self: stretch; height: calc(7 * var(--row)); margin-top: var(--row); }
+  .np__note { top: calc(2 * var(--row)); }
+  .np__time { order: 2; margin-top: var(--row); }
+  .np__vol, .np__hints { display: none; }
+  .np[data-bars="off"] .np__cover { width: calc(11 * var(--row)); height: calc(11 * var(--row)); }
   .signin { padding-top: var(--space-16); }
 }
 
@@ -226,7 +320,11 @@ body { margin: 0; }
   .meter { view-timeline: --meter block; }
   .meter .typed { display: inline-block; vertical-align: bottom; overflow: hidden; white-space: pre; width: 38ch; animation: type steps(38, end) both; animation-timeline: --meter; animation-range: entry 100% cover 48%; }
   @keyframes type { from { width: 0; } }
-  .meter .out { animation: show linear both; animation-timeline: --meter; animation-range: cover 48% cover 54%; }
+  .meter .out, .meter .prompt { animation: show linear both; animation-timeline: --meter; animation-range: cover 48% cover 54%; }
+  /* While the command types, the cursor follows it; when the output shows, it moves down to the
+     new prompt. */
+  .meter .cursor--typing { display: inline-block; animation: blink 1.06s step-end infinite, gone linear both; animation-timeline: auto, --meter; animation-range: normal, cover 47% cover 48%; }
+  @keyframes gone { to { visibility: hidden; } }
   @keyframes show { from { opacity: 0; } }
 
   .platforms-title { view-timeline: --title block; }
@@ -247,4 +345,5 @@ body { margin: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .page *, .page *::before, .page *::after { animation: none !important; transition: none !important; }
+  .meter .cursor--typing { display: none; }
 }

@@ -10,10 +10,23 @@ import hero from "../../../docs/assets/readme/hero.webp";
 import nowPlaying from "../../../docs/assets/readme/now-playing.webp";
 import madeForYou from "../../../docs/assets/readme/made-for-you.webp";
 import narrow from "../../../docs/assets/readme/narrow.webp";
+import dummy from "../assets/dummy.jpg";
+// Timed lyrics for the now playing window, burned into the page at build time. The file isn't
+// in the repo; without it the window says there are none, as hum does.
+const lrcFile = import.meta.glob<string>("../data/lyrics.lrc", { query: "?raw", import: "default", eager: true });
+const lrc = Object.values(lrcFile)[0] ?? "";
+import cargo from "../../../Cargo.toml?raw";
+
+const version = cargo.match(/^version = "(.+)"/m)![1];
+// Where the window sits in a screenshot: tools/readme-shots.sh frames it 28px in, taken at 2x.
+// Until the picture loads, a block of the window's colour holds its place (see .shot img).
+const win = (img: { width: number; height: number }) =>
+  `--mx: ${((56 / img.width) * 100).toFixed(3)}%; --my: ${((56 / img.height) * 100).toFixed(3)}%`;
+const loaded = "this.dataset.loaded = ''";
 
 const title = "hum, music without the bloat";
 const description =
-  "No Electron. No web view. Your YouTube Music and Spotify libraries in a terminal player that uses about 40 MB of memory.";
+  "Your YouTube Music and Spotify libraries in one terminal player. No Electron, no web view, 40 MB of memory.";
 const og = new URL("/og.png", Astro.site);
 
 const platforms = [
@@ -34,11 +47,15 @@ const mark =
     <meta name="description" content={description} />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="color-scheme" content="dark light" />
     <meta name="theme-color" content="#0d121a" media="(prefers-color-scheme: dark)" />
     <meta name="theme-color" content="#f5f6f9" media="(prefers-color-scheme: light)" />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:image" content={og} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="hum's wordmark, Music without the bloat, and hum playing Spotify's liked songs in a terminal" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <script is:inline>document.documentElement.classList.add("js");</script>
@@ -81,10 +98,10 @@ const mark =
         <div class="wrap">
           <div class="stage">
             <figure class="shot stage__back">
-              <Image src={hero} widths={[880, 1320, 1760, 2722]} sizes="(max-width: 720px) 100vw, 880px" loading="eager" fetchpriority="high" alt="hum in a wide terminal: the cover of Ágætis byrjun by Sigur Rós on the left with Svefn-g-englar playing from Spotify, and Spotify's liked songs on the right" />
+              <Image src={hero} style={win(hero)} onload={loaded} onerror={loaded} widths={[880, 1320, 1760, 2722]} sizes="(max-width: 720px) 100vw, 880px" loading="eager" fetchpriority="high" alt="hum in a wide terminal: the cover of Ágætis byrjun by Sigur Rós on the left with Svefn-g-englar playing from Spotify, and Spotify's liked songs on the right" />
             </figure>
             <figure class="shot stage__front">
-              <Image src={nowPlaying} widths={[520, 780, 1040, 1560]} sizes="(max-width: 720px) 80vw, 520px" loading="eager" alt="The now playing view: the Dummy cover large in the middle, Glory Box by Portishead, its progress and the volume" />
+              <Image src={nowPlaying} style={win(nowPlaying)} onload={loaded} onerror={loaded} widths={[520, 780, 1040, 1560]} sizes="(max-width: 720px) 80vw, 520px" loading="eager" alt="The now playing view: the Dummy cover large in the middle, Glory Box by Portishead, its progress and the volume" />
             </figure>
             <div class="strip" role="img" aria-label="Glory Box by Portishead, playing">
               <span class="strip__song"><b>Glory Box</b> <span class="c">Portishead</span></span>
@@ -99,22 +116,39 @@ const mark =
               <p class="body">Daily Mixes, Discover Weekly and the DJ, next to your YouTube Music library.</p>
             </div>
             <figure class="shot bleed">
-              <Image src={madeForYou} widths={[720, 1080, 1440, 2216]} sizes="(max-width: 720px) 100vw, 900px" alt="Spotify's Made For You in hum: shelves of mixes, the DJ, Discover Weekly and Release Radar" />
+              <Image src={madeForYou} style={win(madeForYou)} onload={loaded} onerror={loaded} widths={[720, 1080, 1440, 2216]} sizes="(max-width: 720px) 100vw, 900px" alt="Spotify's Made For You in hum: shelves of mixes, the DJ, Discover Weekly and Release Radar" />
             </figure>
           </div>
         </div>
       </section>
 
-      <section class="wrap band--plain">
+      <section class="wrap band--plain leave">
         <div class="split">
           <div class="split__text">
             <h2 class="title">Leave it open all day.</h2>
-            <p class="body">One 18 MB program, written in Rust. Next to no CPU while it waits. No account, and no server of its own.</p>
+            <p class="body">A 10 MB download, written in Rust. Next to no CPU while it waits. No account, and no server of its own.</p>
           </div>
-          <div class="hum-command meter"><pre><code><span class="c">$</span> <span class="typed">ps -o rss,%cpu,comm -p $(pgrep -x hum)</span>
+          <div class="hum-command meter"><pre><code><span class="c">$</span> <span class="typed">ps -o rss,%cpu,comm -p $(pgrep -x hum)</span><span class="cursor cursor--typing"></span>
 <span class="out">   RSS  %CPU COMM
- 32432   0.5 hum</span></code></pre></div>
+ 32432   0.5 hum</span>
+<span class="prompt"><span class="c">$</span> <span class="cursor"></span></span></code></pre></div>
         </div>
+        <figure class="leave__window">
+          <div class="win" role="img" aria-label="hum's now playing: Glory Box by Portishead, its lyrics beside the cover with the sung line in bold, and bars under the cover moving with the sound">
+            <div class="win__bar" aria-hidden="true"><i></i><i></i><i></i><span>hum</span></div>
+            <div class="np" aria-hidden="true">
+              <p class="np__src"><b>●</b> YouTube Music</p>
+              <Image class="np__cover" src={dummy} widths={[176, 264, 528]} sizes="264px" alt="" />
+              <div class="np__bars"></div>
+              <p class="np__title"><b>Glory Box</b><br /><span>Portishead · Dummy</span></p>
+              <p class="np__time"><span class="np__at">1:37</span><span><span class="np__played"></span><span class="np__rest"></span></span><span>5:08</span></p>
+              <p class="np__vol">vol 70</p>
+              <div class="np__lyrics" data-lrc={lrc}><p class="np__note"></p><div class="np__rows"></div></div>
+              <p class="np__hints"><b>hum</b><span><span><kbd>v</kbd> library</span><span><kbd>space</kbd> pause</span><span><kbd>f</kbd> like</span><span><kbd>l</kbd> lyrics</span><span><kbd>b</kbd> bars</span><span><kbd>?</kbd> keys</span></span></p>
+            </div>
+          </div>
+          <figcaption class="small"><kbd class="hum-key">l</kbd> and <kbd class="hum-key">b</kbd> turn the lyrics and bars off.</figcaption>
+        </figure>
       </section>
 
       <div class="wrap"><Wave class="divider" played="46%" /></div>
@@ -124,7 +158,7 @@ const mark =
           <span class="pane__title">platforms</span>
           <div class="split split--flip">
             <figure class="shot">
-              <Image src={narrow} widths={[540, 810, 1080, 1610]} sizes="(max-width: 720px) 100vw, 540px" alt="hum in a narrow terminal: the queue, with the player as a strip along the bottom" />
+              <Image src={narrow} style={win(narrow)} onload={loaded} onerror={loaded} widths={[540, 810, 1080, 1610]} sizes="(max-width: 720px) 100vw, 540px" alt="hum in a narrow terminal: the queue, with the player as a strip along the bottom" />
             </figure>
             <div class="split__text">
               <h2 class="display platforms-title"><span class="ln">macOS,</span> <span class="ln">Linux,</span> <span class="ln">Windows.</span></h2>
@@ -151,14 +185,31 @@ hum</code></pre><CopyButton /></div>
           <div class="row">
             <a class="hum-header__mark" href="/" aria-label="hum, home"><svg viewBox="20 30 358 132" aria-hidden="true"><path d={mark}></path></svg></a>
             <nav aria-label="Footer">
+              <a href={`https://github.com/bitknox/hum/releases/tag/v${version}`}>hum {version}</a>
               <a href="https://github.com/bitknox/hum">Source</a>
               <a href="https://github.com/bitknox/hum/issues">Issues</a>
               <a href="https://github.com/bitknox/hum/blob/main/LICENSE">MIT licence</a>
+              <button class="keys-hint" type="button" aria-haspopup="dialog"><kbd class="hum-key">?</kbd> keys</button>
             </nav>
           </div>
           <p class="small">hum isn't made by, or connected with, Spotify or Google. It uses APIs that aren't public, so a change on their side can break part of it until hum catches up.</p>
         </footer>
       </div>
+
+      <!-- hum's own help, for the page: the same keys work here. -->
+      <dialog class="keys" aria-label="Keys">
+        <div class="pane keys__pane">
+          <span class="pane__title">keys</span>
+          <dl class="hum-keys">
+            <dt><kbd class="hum-key">←</kbd><kbd class="hum-key">→</kbd></dt><dd>choose your system</dd>
+            <dt><kbd class="hum-key">c</kbd></dt><dd>copy the install command</dd>
+            <dt><kbd class="hum-key">l</kbd></dt><dd>lyrics on and off</dd>
+            <dt><kbd class="hum-key">b</kbd></dt><dd>bars on and off</dd>
+            <dt><kbd class="hum-key">?</kbd></dt><dd>these keys</dd>
+            <dt><kbd class="hum-key">esc</kbd></dt><dd>close</dd>
+          </dl>
+        </div>
+      </dialog>
     </div>
 
     <script>
@@ -256,6 +307,163 @@ hum</code></pre><CopyButton /></div>
       }
       io.observe(stage);
       addEventListener("scroll", past, { passive: true });
+
+      // hum's keys on the page. ? shows them, as in hum; Esc closes the sheet (the dialog's own).
+      const sheet = document.querySelector<HTMLDialogElement>(".keys")!;
+      const install = document.getElementById("install")!;
+      const toggleKeys = () => (sheet.open ? sheet.close() : sheet.showModal());
+      document.querySelector(".keys-hint")!.addEventListener("click", toggleKeys);
+      sheet.addEventListener("click", (e) => e.target === sheet && sheet.close());
+      const inView = (el: Element) => {
+        const r = el.getBoundingClientRect();
+        return r.bottom > 0 && r.top < innerHeight;
+      };
+      addEventListener("keydown", (e) => {
+        const at = e.target as HTMLElement;
+        if (e.metaKey || e.ctrlKey || e.altKey || at.closest("input, textarea, select, [contenteditable]")) return;
+        if (e.key === "?") {
+          e.preventDefault();
+          toggleKeys();
+        } else if (sheet.open) {
+          return;
+        } else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !at.closest("[role=tab]") && inView(install)) {
+          // A focused tab moves itself (above).
+          e.preventDefault();
+          const i = tabs.findIndex((t) => t.getAttribute("aria-selected") === "true");
+          choose(tabs[(i + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length]);
+        } else if (e.key === "c") {
+          // Copy the chosen system's command, and bring it into view to show it was copied.
+          install.querySelector<HTMLButtonElement>("[role=tabpanel]:not([hidden]) .hum-command__copy")!.click();
+          if (!inView(install)) install.scrollIntoView({ block: "start" });
+        } else if ((e.key === "l" || e.key === "b") && np) {
+          // As in hum: the change is at once, and the page remembers it.
+          const key = e.key === "l" ? "lyrics" : "bars";
+          np.dataset[key] = np.dataset[key] === "off" ? "on" : "off";
+          try { localStorage.setItem(`hum-${key}`, np.dataset[key]!); } catch {}
+          if (!inView(np)) np.scrollIntoView({ block: "center" });
+        }
+      });
+
+      // Now playing, drawn the way hum draws it, from the timed lyrics burned into the page.
+      const np = document.querySelector<HTMLElement>(".np");
+      if (np) {
+        const rowsEl = np.querySelector<HTMLElement>(".np__rows")!;
+        const note = np.querySelector<HTMLElement>(".np__note")!;
+        const barsEl = np.querySelector<HTMLElement>(".np__bars")!;
+        const atEl = np.querySelector<HTMLElement>(".np__at")!;
+        const playedEl = np.querySelector<HTMLElement>(".np__played")!;
+        const restEl = np.querySelector<HTMLElement>(".np__rest")!;
+        const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+        for (const key of ["lyrics", "bars"]) {
+          try { if (localStorage.getItem(`hum-${key}`) === "off") np.dataset[key] = "off"; } catch {}
+        }
+        const phone = matchMedia("(max-width: 720px)");
+        // From 1:37, as in the stage at the top, for a minute and a half, then back.
+        const FROM = 97, LEN = 90, SONG = 308;
+        let lines: { at: number | null; text: string }[] = [];
+        let rows: HTMLElement[] = [];
+
+        const load = () => {
+          const lrc = np.querySelector<HTMLElement>(".np__lyrics")!.dataset.lrc ?? "";
+          // "[mm:ss.xx] words", one line each. Keep the stretch that plays here, and the blank
+          // lines between verses, without a time of their own, as hum shows them.
+          for (const raw of lrc.split("\n")) {
+            const m = raw.match(/^\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)$/);
+            if (!m) continue;
+            const at = +m[1] * 60 + +m[2];
+            if (at < FROM - 45 || at > FROM + LEN + 30) continue;
+            lines.push({ at: m[3] ? at : null, text: m[3] });
+          }
+          if (!lines.length) { note.textContent = "No lyrics for this song."; return; }
+          rows = lines.map((l) => {
+            const el = document.createElement("div");
+            el.className = "np__row";
+            el.textContent = l.text || " ";
+            return el;
+          });
+          rowsEl.replaceChildren(...rows);
+        };
+
+        let bars: HTMLElement[] = [];
+        const makeBars = () => {
+          const n = phone.matches ? 11 : 16;
+          if (bars.length === n) return;
+          bars = Array.from({ length: n }, () => document.createElement("span"));
+          bars.forEach((b) => (b.className = "np__bar"));
+          barsEl.replaceChildren(...bars);
+        };
+        const levels: number[] = [];
+        const m = { top: null as number | null, steps: 0, at: 0, line: null as number | null, fading: null as null | { line: number; at: number } };
+        let t0 = 0;
+
+        const draw = (now: number) => {
+          const pos = still ? 20 : ((now - t0) / 1000) % LEN;
+          const secs = FROM + pos;
+          // The clock and the bar, in ━ and a half ╸, as hum draws them.
+          const w = phone.matches ? 22 : 44;
+          const halves = Math.round((secs / SONG) * w * 2);
+          const full = Math.floor(halves / 2);
+          atEl.textContent = `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, "0")}`;
+          playedEl.textContent = "━".repeat(full) + (halves % 2 ? "╸" : "");
+          restEl.textContent = "━".repeat(Math.max(0, w - full - (halves % 2)));
+
+          // Bars: one column each, a column apart, growing up from the bottom row in eighths.
+          makeBars();
+          const t = still ? 3.3 : (now - t0) / 1000;
+          const kick = Math.exp(-((t % 0.625) / 0.625) * 5);
+          bars.forEach((bar, i) => {
+            const f = i / (bars.length - 1);
+            const wob = 0.5 + 0.5 * Math.sin(t * (2.1 + i * 0.37) + i * 1.7);
+            const want = (0.78 - 0.42 * f) * (0.5 * kick * (1 - f * 0.6) + 0.5 * wob) + (still ? 0 : Math.random() * 0.08);
+            levels[i] = want > (levels[i] ?? 0) ? want : Math.max(want, (levels[i] ?? 0) - 0.05);
+            const e = Math.round(Math.min(1, levels[i]) * 24);
+            // A quiet bar keeps a dim eighth along the bottom.
+            bar.style.setProperty("--e", String(e || 1));
+            bar.classList.toggle("base", !e);
+          });
+
+          if (!rows.length) return;
+          // The sung line, two fifths down the pane; the list moves a row at a time, the first
+          // at once and each next a little later, and the line just sung goes plain, then dim.
+          let line: number | null = null;
+          lines.forEach((l, i) => { if (l.at !== null && l.at <= secs) line = i; });
+          const h = phone.matches ? 7 : 21;
+          const target = Math.max(0, Math.min((line ?? 0) - Math.floor((h * 2) / 5), rows.length - h));
+          if (line !== m.line) {
+            const next = m.line !== null && line !== null && line > m.line && lines.slice(m.line + 1, line).every((l) => !l.text);
+            m.fading = next ? { line: m.line!, at: now } : null;
+            m.line = line;
+          }
+          if (m.top === null || Math.abs(m.top - target) > 6) { m.top = target; m.steps = 0; }
+          else if (m.top !== target && (m.steps === 0 || now - m.at >= 50 + 25 * m.steps)) {
+            m.top += target > m.top ? 1 : -1; m.steps += 1; m.at = now;
+          }
+          if (m.top === target) m.steps = 0;
+          rowsEl.style.setProperty("--top", String(m.top));
+          const fading = m.fading && now - m.fading.at < 200 ? m.fading.line : null;
+          rows.forEach((el, i) => {
+            el.className = "np__row" + (i === line ? " now" : i === fading ? "" : line !== null && i < line ? " past" : "");
+          });
+        };
+
+        // It plays while it's on screen.
+        let raf = 0, last = 0, shown = false;
+        load();
+        const loop = (now: number) => {
+          raf = requestAnimationFrame(loop);
+          if (now - last < 33) return;
+          last = now;
+          draw(now);
+        };
+        new IntersectionObserver(([e]) => {
+          shown = e.isIntersecting;
+          if (!shown) { cancelAnimationFrame(raf); raf = 0; return; }
+          if (!t0) t0 = performance.now();
+          if (still) draw(performance.now());
+          else if (!raf) raf = requestAnimationFrame(loop);
+        }, { threshold: 0.4 }).observe(np);
+        draw(performance.now());
+      }
     </script>
   </body>
 </html>

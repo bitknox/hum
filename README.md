@@ -78,7 +78,7 @@ Also in hum:
   then shows what Spotify plays next.
 - Covers show as real images in terminals with image support, such as Ghostty, Kitty, WezTerm
   and iTerm2.
-- Media keys work, and the song shows in the system's Now Playing (macOS and Linux).
+- Media keys work, and the song shows in the system's Now Playing.
 - Your Discord status shows what's playing, with the cover and a link to the song, while the
   Discord app is open. Settings turns it off.
 - The colours follow your terminal's theme, light or dark.
@@ -86,7 +86,8 @@ Also in hum:
   output, so on macOS the first song asks to let your terminal record system audio. Linux needs
   `parec` (pulseaudio-utils, or PipeWire's Pulse support).
 - Now playing (`v`) shows the lyrics beside the cover, timed to the song when Spotify has them
-  synced. `l` and `b` there switch lyrics and bars on and off, and hum remembers.
+  synced. They glide to each new line. `l` there switches lyrics on and off, `b` anywhere does
+  the same for the bars, and hum remembers.
 - `f` likes the song that's playing on Spotify or YouTube Music itself, so their recommendations
   learn from it. A ♥ shows while it's liked.
 - Titles too long for their column scroll after a pause.
@@ -147,8 +148,8 @@ others).
 The config lives in `~/.config/hum/config.toml` (`%APPDATA%\hum\config.toml` on Windows).
 Every option is in the file with a comment, and Settings changes most of them.
 
-On Windows, media keys and the system's Now Playing don't work yet, and the theme can't follow
-the terminal's background, so set `theme = "light"` if yours is light.
+The theme follows the terminal's background. The old Windows console doesn't say what its
+background is, so set `theme = "light"` there if yours is light.
 
 ## Keys
 
@@ -162,7 +163,8 @@ the terminal's background, so set `theme = "light"` if yours is light.
 | `r` | repeat | `esc` | back |
 | `v` | now playing | `/` | search |
 | `f` | like the song (again to unlike) | `a` | add to queue |
-| `l` `b` | lyrics, bars (in now playing) | `d` | remove from queue |
+| `b` | bars on and off | `d` | remove from queue |
+| `l` | lyrics on and off (in now playing) | | |
 | `q` | quit | `R` | reload |
 | `?` | all keys | | |
 
@@ -201,8 +203,8 @@ cargo clippy --all-targets -- -D warnings
 change to the interface can be checked without a terminal. `tools/readme-shots.sh` makes the
 pictures in this README the same way, with real songs and their covers.
 
-[CONTRIBUTING.md](CONTRIBUTING.md) has the rules for changes, and
-[docs/writing.md](docs/writing.md) covers the words hum shows and the docs.
+Before changing hum, read [CONTRIBUTING.md](CONTRIBUTING.md). Words in the interface and the docs
+follow [docs/writing.md](docs/writing.md).
 
 ## Licence
 

@@ -339,6 +339,8 @@ pub struct App {
     pub full: bool,
     /// The playing song's lyrics, by track id, while now playing shows them.
     pub lyrics: Option<(String, LyricsState)>,
+    /// Where the lyrics are on their way to the sung line, and the line fading out.
+    pub lyric_motion: crate::ui::LyricMotion,
     pub bars: crate::bars::Bars,
     /// The playing song and whether its service has it liked, once known.
     pub liked: Option<(String, Option<bool>)>,
@@ -442,6 +444,7 @@ impl App {
             clocks: [(0, Instant::now()); 3],
             full: false,
             lyrics: None,
+            lyric_motion: Default::default(),
             bars: crate::bars::Bars::new(),
             liked: None,
             search: SearchState { query: String::new(), editing: false, seq: 0, results: HashMap::new(), pending: 0 },
@@ -631,7 +634,7 @@ impl App {
             let cur = keys.iter().position(|k| k == self.root_key()).unwrap_or(0) as isize;
             let to = cur + delta;
             if (0..keys.len() as isize).contains(&to) {
-                self.open_root(keys[to as usize].clone());
+                self.arrive(keys[to as usize].clone());
                 return;
             }
         }
@@ -643,14 +646,22 @@ impl App {
         }
         match self.tabs[to as usize] {
             // Coming from the right, land on the last list.
-            Tab::Source(s) if delta < 0 => self.open_root(PageKey::Albums(s)),
-            Tab::Source(s) => self.open_root(library_keys(s).remove(0)),
+            Tab::Source(s) if delta < 0 => self.arrive(PageKey::Albums(s)),
+            Tab::Source(s) => self.arrive(library_keys(s).remove(0)),
             // Passing through Search mustn't grab the arrows for typing.
-            Tab::Home => self.open_root(PageKey::Home),
-            Tab::Queue => self.open_root(PageKey::Queue),
-            Tab::Search => self.open_root(PageKey::Search),
-            Tab::Settings => self.open_root(PageKey::Settings),
+            Tab::Home => self.arrive(PageKey::Home),
+            Tab::Queue => self.arrive(PageKey::Queue),
+            Tab::Search => self.arrive(PageKey::Search),
+            Tab::Settings => self.arrive(PageKey::Settings),
         }
+    }
+
+    /// ← and → land on a place itself, never inside a playlist or album left open there, so
+    /// walking along never drops you into a submenu. The row you had opened stays chosen, so
+    /// Enter goes straight back in. Tab and the number keys still return to where you were.
+    fn arrive(&mut self, key: PageKey) {
+        self.trails.remove(&key);
+        self.open_root(key);
     }
 
     /// The cover at the size the layout wants, made once per size.
@@ -1678,6 +1689,10 @@ impl App {
             }
             KeyCode::Char('R') => self.reload(),
             KeyCode::Char('f') => self.toggle_like(),
+            KeyCode::Char('b') => {
+                self.toggle_bars();
+                self.say(Kind::Info, if self.cfg.bars { "Bars on" } else { "Bars off" });
+            }
             KeyCode::Char('v') => self.full = true,
             _ if self.full => {}
             KeyCode::Tab => self.step_tab(1),

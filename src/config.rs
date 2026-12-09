@@ -17,6 +17,8 @@ pub struct Config {
     pub scroll_text: bool,
     /// Show the song's lyrics next to the cover in now playing.
     pub lyrics: bool,
+    /// Lyrics glide to the next line and the sung line fades out, instead of both jumping.
+    pub lyrics_motion: bool,
     /// Bars under the cover that move with the sound.
     pub bars: bool,
     /// Show what's playing in your Discord status while the Discord app runs.
@@ -60,6 +62,7 @@ impl Default for Config {
             theme: "auto".into(),
             scroll_text: true,
             lyrics: true,
+            lyrics_motion: true,
             bars: true,
             discord: true,
             colors: Default::default(),
@@ -172,7 +175,8 @@ volume = 70
 theme = "auto"                    # auto, dark or light
 scroll_text = true                # scroll titles that don't fit
 lyrics = true                     # lyrics next to the cover in now playing (v, then l)
-bars = true                       # bars under the cover that move with the sound (b in v)
+lyrics_motion = true              # lyrics glide to the next line instead of jumping
+bars = true                       # bars under the cover that move with the sound (b)
 discord = true                    # show what's playing in your Discord status
 
 # [colors]                        # ANSI slot (0-255) or "#rrggbb" per role

@@ -530,6 +530,64 @@ mod tests {
     }
 
     #[test]
+    fn lyrics_glide_a_row_at_a_time_and_fade_the_sung_line() {
+        use crate::app::LyricsState;
+        use ratatui::style::Modifier;
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        playing(&mut app, 0, PlayState::Paused, 0);
+        app.full = true;
+        let id = app.queue.current().unwrap().id.clone();
+        // The long line wraps over two rows in the pane, so moving on from it moves the list two rows.
+        let long = "long ".repeat(20);
+        let pad: Vec<String> = (0..40).map(|i| format!("filler {i}")).collect();
+        let text: Vec<&str> = pad[..20]
+            .iter()
+            .map(String::as_str)
+            .chain([long.as_str(), "four", "five", "six", "seven"])
+            .chain(pad[20..].iter().map(String::as_str))
+            .collect();
+        let lines = text
+            .iter()
+            .enumerate()
+            .map(|(i, w)| crate::model::LyricLine { at_ms: Some(i as u64 * 1000), text: w.to_string() })
+            .collect();
+        app.lyrics = Some((id, LyricsState::Found(crate::model::Lyrics { lines, synced: true, by: None })));
+        let row_of = |b: &Buffer, needle: &str| {
+            (0..b.area.height)
+                .find(|&y| (0..b.area.width).map(|x| b[(x, y)].symbol()).collect::<String>().contains(needle))
+                .unwrap()
+        };
+        let style_of = |b: &Buffer, needle: &str| {
+            let y = row_of(b, needle);
+            let line: String = (0..b.area.width).map(|x| b[(x, y)].symbol()).collect();
+            b[(line.find(needle).unwrap() as u16, y)].modifier
+        };
+
+        app.set_pos(20_500);
+        let before = row_of(&render(&mut app, 160, 42).unwrap(), "seven");
+        app.set_pos(21_100);
+        let b = render(&mut app, 160, 42).unwrap();
+        assert_eq!(before - row_of(&b, "seven"), 1, "the first row moves at once, with the singer");
+        assert!(!style_of(&b, "long").contains(Modifier::DIM), "the sung line steps down to plain first");
+        assert!(style_of(&b, "four").contains(Modifier::BOLD));
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let b = render(&mut app, 160, 42).unwrap();
+        assert_eq!(before - row_of(&b, "seven"), 2, "then the next row follows");
+        assert!(style_of(&b, "long").contains(Modifier::DIM), "and the sung line goes dim");
+
+        // With the switch off, it all changes at once.
+        app.cfg.lyrics_motion = false;
+        app.set_pos(20_500);
+        render(&mut app, 160, 42).unwrap();
+        app.set_pos(21_100);
+        let b = render(&mut app, 160, 42).unwrap();
+        assert_eq!(before - row_of(&b, "seven"), 2);
+        assert!(style_of(&b, "long").contains(Modifier::DIM));
+    }
+
+    #[test]
     fn the_chosen_tab_is_underlined() {
         let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let _g = _rt.enter();
@@ -556,11 +614,9 @@ mod tests {
         app.stack.push(chill.clone());
         press(&mut app, KeyCode::Right);
         assert_eq!(app.stack, vec![PageKey::Albums(Source::Spotify)]);
-        // ← comes back into the playlist you left.
+        // ← lands on the list of playlists, not back inside the one you left, so walking along
+        // never drops you into a submenu. Enter opens it again.
         press(&mut app, KeyCode::Left);
-        assert_eq!(app.stack, vec![PageKey::Playlists(Source::Spotify), chill.clone()]);
-        // Esc goes up to the list of playlists.
-        press(&mut app, KeyCode::Esc);
         assert_eq!(app.stack, vec![PageKey::Playlists(Source::Spotify)]);
 
         // Settings doesn't hold on to the arrows, even on a choice row.

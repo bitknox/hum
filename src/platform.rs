@@ -42,6 +42,134 @@ mod macos {
     }
 }
 
+/// The window the system's media controls attach to. Windows ties them to a window, and hum
+/// lives in a terminal it doesn't own, so it makes a hidden one on a thread that answers its
+/// messages. None elsewhere, and when Windows refuses.
+pub fn media_window() -> Option<*mut std::ffi::c_void> {
+    #[cfg(windows)]
+    return windows::hidden_window();
+    #[cfg(not(windows))]
+    None
+}
+
+#[cfg(windows)]
+mod windows {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, RegisterClassW, TranslateMessage,
+        WNDCLASSW,
+    };
+
+    unsafe extern "system" fn answer(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        // SAFETY: the default handling for every message.
+        unsafe { DefWindowProcW(hwnd, msg, w, l) }
+    }
+
+    /// A window that is never shown, with a thread that runs its message loop for as long as
+    /// hum runs. The handle crosses threads as an integer.
+    pub fn hidden_window() -> Option<*mut std::ffi::c_void> {
+        let (tx, rx) = std::sync::mpsc::channel::<isize>();
+        std::thread::spawn(move || {
+            let class: Vec<u16> = "hum-media\0".encode_utf16().collect();
+            // SAFETY: a plain window class and a window with no style, so it never shows. The
+            // class name outlives the window because this thread never returns while it lives.
+            let hwnd = unsafe {
+                let instance = GetModuleHandleW(std::ptr::null());
+                let wc = WNDCLASSW {
+                    lpfnWndProc: Some(answer),
+                    hInstance: instance,
+                    lpszClassName: class.as_ptr(),
+                    // SAFETY: every other field may be zero.
+                    ..std::mem::zeroed()
+                };
+                RegisterClassW(&wc);
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    class.as_ptr(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    instance,
+                    std::ptr::null(),
+                )
+            };
+            let _ = tx.send(hwnd as isize);
+            if hwnd.is_null() {
+                return;
+            }
+            // SAFETY: the usual message loop on the thread that made the window.
+            unsafe {
+                let mut msg: MSG = std::mem::zeroed();
+                while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        });
+        let hwnd = rx.recv().ok()?;
+        (hwnd != 0).then_some(hwnd as *mut std::ffi::c_void)
+    }
+
+    /// Wait for the terminal's answer on the console's input. Windows Terminal answers a
+    /// query as typed keys, which arrive as text once virtual terminal input is on.
+    pub fn read_reply(wait: std::time::Duration, done: impl Fn(&[u8]) -> bool) -> Vec<u8> {
+        use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Console::{
+            ENABLE_VIRTUAL_TERMINAL_INPUT, GetConsoleMode, GetStdHandle, INPUT_RECORD, KEY_EVENT, ReadConsoleInputW,
+            STD_INPUT_HANDLE, SetConsoleMode,
+        };
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+        let mut buf = Vec::new();
+        // SAFETY: console calls on this process's own input handle, restored before returning.
+        unsafe {
+            let input = GetStdHandle(STD_INPUT_HANDLE);
+            if input.is_null() || input == INVALID_HANDLE_VALUE {
+                return buf;
+            }
+            let mut mode = 0;
+            if GetConsoleMode(input, &mut mode) == 0 {
+                return buf;
+            }
+            SetConsoleMode(input, mode | ENABLE_VIRTUAL_TERMINAL_INPUT);
+            let deadline = std::time::Instant::now() + wait;
+            let mut units = Vec::new();
+            loop {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() || WaitForSingleObject(input, left.as_millis() as u32) != WAIT_OBJECT_0 {
+                    break;
+                }
+                let mut records: [INPUT_RECORD; 64] = std::mem::zeroed();
+                let mut read = 0;
+                if ReadConsoleInputW(input, records.as_mut_ptr(), records.len() as u32, &mut read) == 0 {
+                    break;
+                }
+                for r in &records[..read as usize] {
+                    if r.EventType == KEY_EVENT as u16 {
+                        let key = r.Event.KeyEvent;
+                        let unit = key.uChar.UnicodeChar;
+                        if key.bKeyDown != 0 && unit != 0 {
+                            units.push(unit);
+                        }
+                    }
+                }
+                buf = String::from_utf16_lossy(&units).into_bytes();
+                if done(&buf) {
+                    break;
+                }
+            }
+            SetConsoleMode(input, mode);
+        }
+        buf
+    }
+}
+
 // -------------------------------------------------------------- folders --
 
 /// Where config.toml lives: `~/.config/hum` on macOS and Linux (or
@@ -228,11 +356,8 @@ pub fn read_terminal_reply(wait: Duration, done: impl Fn(&[u8]) -> bool) -> Vec<
         }
         buf
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (wait, done);
-        Vec::new()
-    }
+    #[cfg(windows)]
+    return windows::read_reply(wait, done);
 }
 
 // ----------------------------------------------------------------- mpv --

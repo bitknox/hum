@@ -1,7 +1,7 @@
 //! Media keys and the system's Now Playing through souvlaki: macOS Now
 //! Playing (the keys only arrive while the main thread runs AppKit's event
-//! loop, see platform.rs) and MPRIS on Linux. Windows needs a window handle
-//! hum doesn't have, so there `Media::new` gives None and hum runs without.
+//! loop, see platform.rs), MPRIS on Linux, and on Windows the system media
+//! controls, tied to a hidden window from platform.rs.
 
 use crate::model::Track;
 use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig};
@@ -16,8 +16,11 @@ pub struct Media {
 
 impl Media {
     pub fn new(tx: UnboundedSender<MediaControlEvent>) -> Option<Self> {
-        let mut controls =
-            MediaControls::new(PlatformConfig { display_name: "hum", dbus_name: "hum", hwnd: None }).ok()?;
+        let hwnd = crate::platform::media_window();
+        if cfg!(windows) && hwnd.is_none() {
+            return None;
+        }
+        let mut controls = MediaControls::new(PlatformConfig { display_name: "hum", dbus_name: "hum", hwnd }).ok()?;
         controls
             .attach(move |e| {
                 let _ = tx.send(e);
