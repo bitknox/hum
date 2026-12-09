@@ -67,8 +67,11 @@ if (document.documentElement.classList.contains("motion")) {
   addEventListener("resize", kick);
 
   // Played once, from the start, when the whole of it is on screen (or it fills the screen).
-  document.querySelectorAll(".meter, .platforms-title").forEach((el) => {
-    const go = () => el.setAttribute("data-in", "");
+  document.querySelectorAll<HTMLElement>(".meter, .platforms-title").forEach((el) => {
+    const go = () => {
+      el.setAttribute("data-in", "");
+      if (el.matches(".meter")) typeOut(el);
+    };
     if (el.getBoundingClientRect().bottom < 0) return go();
     const io = new IntersectionObserver(
       ([e]) => {
@@ -83,11 +86,26 @@ if (document.documentElement.classList.contains("motion")) {
   });
 }
 
+/** Types the command a key at a time, at a person's uneven pace, then presses enter. */
+function typeOut(meter: HTMLElement) {
+  const typed = meter.querySelector<HTMLElement>(".typed");
+  const text = typed?.textContent ?? "";
+  if (!typed || !text) return meter.setAttribute("data-done", "");
+  let n = 0;
+  const key = () => {
+    n += 1;
+    typed.style.setProperty("--n", String(n));
+    if (n < text.length) setTimeout(key, 35 + Math.random() * 50 + (text[n - 1] === " " ? 70 : 0));
+    else setTimeout(() => meter.setAttribute("data-done", ""), 450);
+  };
+  setTimeout(key, 400);
+}
+
 function draw(s: Scrub) {
   for (const a of s.anims) a.currentTime = s.shown * 1000;
   if (!s.ring) return;
-  if (s.shown > 0.98) s.ring.setAttribute("data-rung", "");
-  else if (s.shown < 0.6) s.ring.removeAttribute("data-rung");
+  if (s.shown > 0.985) s.ring.setAttribute("data-rung", "");
+  else if (s.shown < 0.97) s.ring.removeAttribute("data-rung");
 }
 
 /** How far into its range an element is, 0 to 1, as CSS view timelines count it. */

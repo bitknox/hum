@@ -370,27 +370,25 @@ body { margin: 0; background: var(--ground); }
    platforms coming in, a wave ringing out when its line has played to the end. */
 @keyframes open-out { from { clip-path: inset(0 clamp(16px, 6vw, 96px) round 64px); } }
 @keyframes pull-in { from { transform: translateX(22%); } }
-@keyframes type { from { width: 0; } }
-@keyframes show { from { opacity: 0; } }
-@keyframes gone { to { visibility: hidden; } }
 @keyframes line-in { from { opacity: 0; transform: translateX(-48px); } }
 
 /* Scrubbed: paused, and the script sets how far along each one is. */
 .motion .band--deep::before, .motion .band--deep::after { animation: open-out 1s linear both paused; }
 .motion .split--bleed .bleed img { animation: pull-in 1s linear both paused; }
 .motion .divider .hum-wave__played { animation: fill 1s linear both paused; }
-.motion .divider:not([data-rung]) path { stroke-dashoffset: 140; }
-.motion .divider[data-rung] path { animation: ring 0.6s ease-out both; }
+/* The ripple draws out once its line reaches the end, and pulls back into the line before the line
+   goes back, so it never hangs past a line that's shorter. */
+.motion .divider path { stroke-dashoffset: 140; transition: stroke-dashoffset 0.18s ease-in; }
+.motion .divider[data-rung] path { stroke-dashoffset: 0; transition: stroke-dashoffset 0.6s ease-out; }
 
-/* The command types at a typist's pace, then its output shows and the cursor moves down to the
-   new prompt. */
+/* The command types out a key at a time (the script sets --n), then its output shows at once and
+   the cursor moves down to the new prompt. The cursor blinks while it waits and holds still while
+   keys come in, as a terminal's does. */
 .meter .typed { display: inline-block; vertical-align: bottom; overflow: hidden; white-space: pre; width: 38ch; }
-.motion .meter:not([data-in]) .typed { width: 0; }
-.motion .meter:not([data-in]) :is(.out, .prompt) { opacity: 0; }
-.motion .meter .cursor--typing { display: inline-block; }
-.motion .meter[data-in] .typed { animation: type 1.3s steps(38, end) 0.3s both; }
-.motion .meter[data-in] .cursor--typing { animation: blink 1.06s step-end infinite, gone 0.01s linear 1.85s both; }
-.motion .meter[data-in] :is(.out, .prompt) { animation: show 0.12s linear 1.85s both; }
+.motion .meter:not([data-done]) .typed { width: calc(var(--n, 0) * 1ch); }
+.motion .meter:not([data-done]) :is(.out, .prompt) { opacity: 0; }
+.motion .meter:not([data-done]) .cursor--typing { display: inline-block; }
+.motion .meter[data-in]:not([data-done]) .cursor--typing { animation: none; }
 
 .motion .platforms-title:not([data-in]) .ln { opacity: 0; }
 .motion .platforms-title[data-in] .ln { animation: line-in 0.7s var(--ease-settle) both; }
