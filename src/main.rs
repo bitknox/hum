@@ -68,6 +68,10 @@ fn main() {
         ["__snapshot", dir] => snapshot::run(std::path::Path::new(dir)),
         // The README's screens: real songs with their real covers.
         ["__snapshot", "--real", dir] => snapshot::run_real(std::path::Path::new(dir)),
+        // The website's resizable hum: the hero screen at every width, as JSON.
+        ["__snapshot", "--widths", covers, out] => {
+            snapshot::run_widths(std::path::Path::new(covers), std::path::Path::new(out))
+        }
         ["__yt", dir] => block(async {
             // Counts plus raw first pages, to debug what YouTube Music sends.
             let cfg = config::Config::load()?;

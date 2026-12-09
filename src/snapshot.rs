@@ -647,10 +647,106 @@ pub fn run_real(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The website's resizable hum: the hero screen at every width from 72 to 150 columns, 32 rows
+/// tall, as JSON. Each row is runs of `[text, colour, flags]`, the colour an index into `pal` and
+/// the flags 1 bold, 2 dim, 4 underlined; `art` is the cover's cell rectangle, when there is one.
+pub fn run_widths(covers: &Path, out: &Path) -> Result<()> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    rt.block_on(fetch_covers(covers))?;
+    let _guard = rt.enter();
+    let mut app = base_app()?;
+    app.queue.replace(tracks(Some(Source::Spotify)), 0);
+    let first = app.queue.tracks.first().map(|t| covers.join(cover_name(&t.artist, &t.album)));
+    if let Some(img) = first.and_then(|p| image::open(p).ok()) {
+        app.art_color = Some(crate::app::cover_color(&img, false));
+    }
+    app.demo_open(PageKey::Liked(Source::Spotify), 6);
+    playing(&mut app, 0, PlayState::Playing, 131_000);
+    app.queue.shuffle = true;
+    let mut pal = Vec::new();
+    let mut frames = Vec::new();
+    for w in 72..=150 {
+        let buf = render(&mut app, w, 32)?;
+        let art = app.art_rect.map(|r| [r.x, r.y, r.width, r.height]);
+        frames.push(serde_json::json!({ "w": w, "rows": runs(&buf, &mut pal), "art": art }));
+    }
+    let json = serde_json::json!({ "pal": pal, "frames": frames });
+    std::fs::write(out, serde_json::to_string(&json)?)?;
+    println!("{} widths in {}", frames.len(), out.display());
+    Ok(())
+}
+
+/// A screen as rows of same-looking runs: `[text, colour index into pal, flags]`.
+fn runs(buf: &Buffer, pal: &mut Vec<String>) -> Vec<Vec<serde_json::Value>> {
+    let mut rows = Vec::new();
+    for y in 0..buf.area.height {
+        let mut row: Vec<(String, usize, u8)> = Vec::new();
+        for x in 0..buf.area.width {
+            let c = &buf[(x, y)];
+            if c.symbol().is_empty() {
+                continue;
+            }
+            let colour = css(c.fg);
+            let i = pal.iter().position(|p| *p == colour).unwrap_or_else(|| {
+                pal.push(colour);
+                pal.len() - 1
+            });
+            let m = c.modifier;
+            let flags = u8::from(m.contains(Modifier::BOLD))
+                | u8::from(m.contains(Modifier::DIM)) << 1
+                | u8::from(m.contains(Modifier::UNDERLINED)) << 2;
+            match row.last_mut() {
+                Some((text, ci, f)) if *ci == i && *f == flags => text.push_str(c.symbol()),
+                _ => row.push((c.symbol().to_string(), i, flags)),
+            }
+        }
+        rows.push(row.into_iter().map(|(t, c, f)| serde_json::json!([t, c, f])).collect());
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ratatui::crossterm::event::{KeyCode, KeyEvent};
+
+    #[test]
+    fn runs_join_cells_that_look_alike() {
+        let mut buf = Buffer::empty(ratatui::layout::Rect::new(0, 0, 6, 1));
+        buf.set_string(0, 0, "ab", ratatui::style::Style::default().fg(Color::Blue));
+        buf.set_string(2, 0, "cd", ratatui::style::Style::default().fg(Color::Blue).add_modifier(Modifier::BOLD));
+        let mut pal = Vec::new();
+        let rows = runs(&buf, &mut pal);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0], serde_json::json!(["ab", 0, 0]));
+        assert_eq!(rows[0][1], serde_json::json!(["cd", 0, 1]));
+        assert_eq!(rows[0][2], serde_json::json!(["  ", 1, 0]));
+        assert_eq!(pal, vec![ANSI[4].to_string(), FG.to_string()]);
+    }
+
+    #[test]
+    fn the_list_count_never_covers_the_list_names() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        app.queue.replace(tracks(Some(Source::Spotify)), 0);
+        app.demo_open(PageKey::Liked(Source::Spotify), 6);
+        let mut shown = 0;
+        for w in 100..=150 {
+            let b = render(&mut app, w, 32).unwrap();
+            let line = (0..b.area.height)
+                .map(|y| (0..w).map(|x| b[(x, y)].symbol()).collect::<String>())
+                .find(|l| l.contains("Liked songs"))
+                .unwrap();
+            if let Some(at) = line.find(" of ") {
+                shown += 1;
+                let start = line[..at].rfind(' ').unwrap();
+                assert!(line[..=start].ends_with("  "), "{w} columns: {line:?}");
+                assert!(line.contains("Browse"), "{w} columns: {line:?}");
+            }
+        }
+        assert!(shown > 0);
+    }
 
     fn press(app: &mut App, code: KeyCode) {
         app.on_key(KeyEvent::from(code));
