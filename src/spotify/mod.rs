@@ -9,7 +9,7 @@
 
 pub mod session;
 
-use crate::model::{Collection, CollectionKind, LyricLine, Lyrics, Source, Track};
+use crate::model::{Artist, ArtistPage, Collection, CollectionKind, LyricLine, Lyrics, Row, SongLinks, Source, Track};
 use anyhow::{Context, Result, anyhow, bail};
 use librespot_core::{Session, SpotifyUri};
 use librespot_metadata::{Album, Metadata};
@@ -131,6 +131,7 @@ impl Spotify {
                 artist: None,
                 art: playlist_cover(a),
                 spotify_uri: None,
+                mine: owner == me || owner.is_empty() || a.collaborative(),
             });
         }
         Ok(out)
@@ -233,6 +234,53 @@ impl Spotify {
             track_uris.iter().filter_map(|u| tracks.get(u).cloned()).collect(),
             album_uris.iter().filter_map(|u| albums.get(u)).map(album_row).collect(),
         ))
+    }
+
+    /// An artist's page: top songs where the account is, then albums, singles and related artists.
+    pub async fn artist(&self, id: &str) -> Result<ArtistPage> {
+        let uri = format!("spotify:artist:{id}");
+        let country = self.s().await?.country();
+        let found =
+            self.meta::<librespot_metadata::Artist>(ExtensionKind::ARTIST_V4, std::slice::from_ref(&uri)).await?;
+        let a = found.get(&uri).context("Spotify didn't send this artist")?;
+        let mut top = a.top_tracks.for_country(&country);
+        if top.is_empty() {
+            top = a.top_tracks.first().map(|t| t.tracks.clone()).unwrap_or_default();
+        }
+        let top: Vec<String> = top.iter().map(|u| u.to_uri()).collect();
+        let tracks = self.tracks(&top).await?;
+        // Each group is one release in its editions; the first is the one Spotify shows.
+        let firsts = |g: &librespot_metadata::artist::AlbumGroups| -> Vec<String> {
+            g.iter().filter_map(|e| e.first()).map(|u| u.to_uri()).collect()
+        };
+        let (albums, singles) = (firsts(&a.albums), firsts(&a.singles));
+        let all: Vec<String> = albums.iter().chain(&singles).cloned().collect();
+        let meta = self.meta::<Album>(ExtensionKind::ALBUM_V4, &all).await?;
+        let rows = |uris: &[String]| -> Vec<Row> {
+            uris.iter().filter_map(|u| meta.get(u)).map(|a| Row::Collection(album_row(a))).collect()
+        };
+        let related: Vec<Row> = a
+            .related
+            .iter()
+            .map(|r| Row::Artist(Artist { source: Source::Spotify, id: r.id.to_id(), name: r.name.clone() }))
+            .collect();
+        let shelves = [("Albums", rows(&albums)), ("Singles and EPs", rows(&singles)), ("Fans also like", related)]
+            .into_iter()
+            .filter(|(_, r)| !r.is_empty())
+            .map(|(t, r)| (t.to_string(), r))
+            .collect();
+        Ok(ArtistPage {
+            name: a.name.clone(),
+            songs: top.iter().filter_map(|u| tracks.get(u).cloned()).collect(),
+            all_songs: None,
+            shelves,
+        })
+    }
+
+    /// Where the song's artist and album are, for a song whose list didn't say.
+    pub async fn links(&self, uri: &str) -> Result<SongLinks> {
+        let t = self.tracks(&[uri.to_string()]).await?;
+        Ok(SongLinks::of(t.get(uri).context("Spotify didn't send this song")?))
     }
 
     async fn tracks(&self, uris: &[String]) -> Result<HashMap<String, Track>> {
@@ -366,6 +414,8 @@ fn track_row(t: &librespot_metadata::Track) -> Track {
         album: t.album.name.clone(),
         duration_ms: Some(t.duration.max(0) as u64),
         art: cover_url(&t.album.covers),
+        artist_id: t.artists.first().map(|a| a.id.to_id()),
+        album_id: Some(t.album.id.to_id()),
     }
 }
 
@@ -381,6 +431,7 @@ fn album_row(a: &Album) -> Collection {
         artist: Some(artist),
         art: cover_url(&a.covers),
         spotify_uri: None,
+        mine: false,
     }
 }
 
@@ -412,6 +463,7 @@ fn made_for_you_row(d: &Value) -> Option<Collection> {
         art: d["images"]["items"][0]["sources"][0]["url"].as_str().map(String::from),
         // The DJ has no song list of its own; Soloist plays it as a whole.
         spotify_uri: (uri == DJ).then(|| uri.to_string()),
+        mine: false,
     })
 }
 

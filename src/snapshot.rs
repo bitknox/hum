@@ -65,10 +65,70 @@ fn tracks(src: Option<Source>) -> Vec<Track> {
                 artist: artist.to_string(),
                 album: album.to_string(),
                 duration_ms: Some(ms),
-                art: None,
+                artist_id: Some(slug(artist)),
+                album_id: Some(slug(album)),
+                ..Default::default()
             }
         })
         .collect()
+}
+
+fn slug(s: &str) -> String {
+    s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// Sigur Rós's page, as the song menu's "Go to the artist" opens it.
+fn demo_artist(app: &mut App) {
+    use crate::model::{Artist, ArtistPage};
+    let src = Source::YouTube;
+    let name = "Sigur Rós";
+    let album = |title: &str, year: &str| {
+        Row::Collection(Collection {
+            source: src,
+            kind: CollectionKind::Album,
+            id: slug(title),
+            title: title.into(),
+            subtitle: format!("Album • {year}"),
+            artist: None,
+            art: None,
+            spotify_uri: None,
+            mine: false,
+        })
+    };
+    let artist = |n: &str| Row::Artist(Artist { source: src, id: slug(n), name: n.into() });
+    let page = ArtistPage {
+        name: name.into(),
+        songs: tracks(Some(src)).into_iter().filter(|t| t.artist == name).collect(),
+        all_songs: Some(Collection {
+            source: src,
+            kind: CollectionKind::Playlist,
+            id: "sigurrosall".into(),
+            title: format!("{name}: all songs"),
+            subtitle: String::new(),
+            artist: Some(name.into()),
+            art: None,
+            spotify_uri: None,
+            mine: false,
+        }),
+        shelves: vec![
+            (
+                "Albums".into(),
+                vec![
+                    album("Ágætis byrjun", "1999"),
+                    album("( )", "2002"),
+                    album("Takk...", "2005"),
+                    album("Kveikur", "2013"),
+                ],
+            ),
+            ("Fans might also like".into(), vec![artist("Jónsi"), artist("múm"), artist("Amiina"), artist("Hammock")]),
+        ],
+    };
+    let key = PageKey::Artist(src, slug(name));
+    app.demo_page(key.clone(), crate::app::artist_rows(page));
+    if let Some(p) = app.pages.get_mut(&key) {
+        p.title = name.into();
+        p.sel = 1;
+    }
 }
 
 /// A stand-in cover, so the colour picked from it can be checked.
@@ -148,6 +208,7 @@ fn made_for_you() -> Vec<Row> {
             artist: None,
             art: None,
             spotify_uri: None,
+            mine: false,
         })
     };
     vec![
@@ -375,6 +436,18 @@ pub fn run(dir: &Path) -> Result<()> {
     app.sync_queue_page();
     app.demo_open(PageKey::Queue, 3);
     shot("spotify-queue-120x30", &mut app, 120, 30)?;
+
+    // The song menu on a song, and the artist page it leads to.
+    let mut app = base_app()?;
+    app.demo_open(PageKey::Liked(Source::YouTube), 0);
+    playing(&mut app, 3, PlayState::Playing, 61_000);
+    app.on_key(ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('m')));
+    shot("menu-120x30", &mut app, 120, 30)?;
+    app.menu = None;
+    demo_artist(&mut app);
+    app.stack.push(PageKey::Artist(Source::YouTube, slug("Sigur Rós")));
+    shot("artist-120x30", &mut app, 120, 30)?;
+    shot("artist-80x24", &mut app, 80, 24)?;
 
     let mut app = base_app()?;
     app.demo_open(PageKey::Liked(Source::YouTube), 0);
@@ -643,6 +716,35 @@ mod tests {
     }
 
     #[test]
+    fn the_song_menu_goes_to_the_artist_and_esc_comes_back() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        app.demo_open(PageKey::Liked(Source::YouTube), 0);
+        demo_artist(&mut app);
+        press(&mut app, KeyCode::Char('m'));
+        let m = app.menu.as_ref().expect("m opens the menu on a song");
+        assert_eq!(m.track.artist, "Sigur Rós");
+        // Keys go to the menu while it is open: n moves nothing and skips no song.
+        let before = app.queue.current;
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.queue.current, before);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.menu.is_none());
+        let artist = PageKey::Artist(Source::YouTube, slug("Sigur Rós"));
+        assert_eq!(app.stack, vec![PageKey::Liked(Source::YouTube), artist.clone()]);
+        assert_eq!(app.pages[&artist].title, "Sigur Rós");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.stack, vec![PageKey::Liked(Source::YouTube)]);
+
+        // The album opens the same way, from the second entry.
+        press(&mut app, KeyCode::Char('m'));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.current_key(), &PageKey::Collection(Source::YouTube, slug("Ágætis byrjun")));
+    }
+
+    #[test]
     fn home_offers_what_you_last_played_from() {
         let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let _g = _rt.enter();
@@ -662,6 +764,7 @@ mod tests {
             artist: None,
             art: None,
             spotify_uri: None,
+            mine: false,
         });
         app.demo_open(PageKey::Playlists(Source::Spotify), 0);
         app.stack.push(PageKey::Collection(Source::Spotify, "chill".into()));

@@ -230,6 +230,7 @@ mod tests {
             album: "Mezzanine".into(),
             duration_ms: Some(330_000),
             art: Some("https://i.scdn.co/image/ab67616d0000b273".into()),
+            ..Default::default()
         }
     }
 

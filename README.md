@@ -88,6 +88,9 @@ Also in hum:
 - Now playing (`v`) shows the lyrics beside the cover, timed to the song when Spotify has them
   synced. They glide to each new line. `l` there switches lyrics on and off, `b` anywhere does
   the same for the bars, and hum remembers.
+- `m` on a song goes to its artist or its album, in now playing too. An artist's page lists
+  their best-known songs, then their albums and singles, and on YouTube Music the artists fans
+  also play.
 - `f` likes the song that's playing on Spotify or YouTube Music itself, so their recommendations
   learn from it. A ♥ shows while it's liked.
 - Titles too long for their column scroll after a pause.
@@ -164,7 +167,7 @@ background is, so set `theme = "light"` there if yours is light.
 | `v` | now playing | `/` | search |
 | `f` | like the song (again to unlike) | `a` | add to queue |
 | `b` | bars on and off | `d` | remove from queue |
-| `l` | lyrics on and off (in now playing) | | |
+| `l` | lyrics on and off (in now playing) | `m` | a song's artist and album |
 | `q` | quit | `R` | reload |
 | `?` | all keys | | |
 

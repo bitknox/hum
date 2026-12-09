@@ -162,7 +162,7 @@ mod tests {
             artist: String::new(),
             album: String::new(),
             duration_ms: Some(1000),
-            art: None,
+            ..Default::default()
         }
     }
 

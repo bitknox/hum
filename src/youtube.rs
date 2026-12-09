@@ -6,7 +6,9 @@
 //! `musicResponsiveListItemRenderer` (song rows) and `musicTwoRowItemRenderer`
 //! (playlist and album tiles).
 
-use crate::model::{Collection, CollectionKind, LyricLine, Lyrics, Source, Track, parse_duration};
+use crate::model::{
+    Artist, ArtistPage, Collection, CollectionKind, LyricLine, Lyrics, Row, SongLinks, Source, Track, parse_duration,
+};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
@@ -200,6 +202,34 @@ impl YouTube {
         Ok(())
     }
 
+    /// An artist's page. Asked signed out: it is the same for everyone.
+    pub async fn artist(&self, id: &str) -> Result<ArtistPage> {
+        let v = self.post_as("browse", json!({ "browseId": id }), &[], false).await?;
+        let page = parse_artist_page(&v);
+        if page.name.is_empty() {
+            bail!("YouTube Music didn't send this artist's page");
+        }
+        Ok(page)
+    }
+
+    /// Where the song's artist and album are, for a song whose list didn't say.
+    pub async fn links(&self, video_id: &str) -> Result<SongLinks> {
+        let next = self.post_as("next", json!({ "videoId": video_id }), &[], false).await?;
+        let mut found = Vec::new();
+        walk(&next, "playlistPanelVideoRenderer", &mut found);
+        let t = found
+            .into_iter()
+            .filter_map(parse_panel_video)
+            .find(|t| t.id == video_id)
+            .context("YouTube Music didn't say who made this song")?;
+        Ok(SongLinks::of(&t))
+    }
+
+    /// One raw answer, asked signed out, for `hum __ytraw`.
+    pub async fn raw(&self, endpoint: &str, body: Value) -> Result<Value> {
+        self.post_as(endpoint, body, &[], false).await
+    }
+
     /// One raw browse response, for `hum __yt`.
     pub async fn raw_browse(&self, browse_id: &str) -> Result<Value> {
         self.post("browse", json!({ "browseId": browse_id }), &[]).await
@@ -232,6 +262,9 @@ impl YouTube {
             for t in &mut tracks {
                 if t.album.is_empty() {
                     t.album = p.title.clone();
+                }
+                if t.album_id.is_none() {
+                    t.album_id = Some(p.id.clone());
                 }
                 if t.artist.is_empty() {
                     t.artist = p.artist.clone().unwrap_or_default();
@@ -476,6 +509,7 @@ fn parse_track_row(r: &Value) -> Option<Track> {
 
     let mut artists = Vec::new();
     let mut album = String::new();
+    let (mut artist_id, mut album_id) = (None, None);
     let mut duration = None;
     let mut loose_text = Vec::new();
     for col in cols.iter().skip(1) {
@@ -485,8 +519,14 @@ fn parse_track_row(r: &Value) -> Option<Track> {
                 continue;
             }
             match run.pointer("/navigationEndpoint/browseEndpoint/browseId").and_then(Value::as_str) {
-                Some(id) if id.starts_with("MPRE") => album = text.to_string(),
+                Some(id) if id.starts_with("MPRE") => {
+                    album = text.to_string();
+                    album_id = Some(id.to_string());
+                }
                 Some(id) if id.starts_with("UC") || id.starts_with("FEmusic_library_privately") => {
+                    if id.starts_with("UC") && artist_id.is_none() {
+                        artist_id = Some(id.to_string());
+                    }
                     artists.push(text.to_string())
                 }
                 _ => {
@@ -518,7 +558,99 @@ fn parse_track_row(r: &Value) -> Option<Track> {
         album,
         duration_ms: duration,
         art: thumbnail(r.get("thumbnail").unwrap_or(&Value::Null)),
+        artist_id,
+        album_id,
     })
+}
+
+/// A song in a watch queue (`next`): a radio, or the song itself.
+fn parse_panel_video(v: &Value) -> Option<Track> {
+    let id = v.get("videoId")?.as_str()?.to_string();
+    let title = text_of(v.get("title")?);
+    let byline = runs(v.get("longBylineText").unwrap_or(&Value::Null));
+    let (mut artists, mut album) = (Vec::new(), String::new());
+    let (mut artist_id, mut album_id) = (None, None);
+    for run in &byline {
+        let text = run.get("text").and_then(Value::as_str).unwrap_or("");
+        match run.pointer("/navigationEndpoint/browseEndpoint/browseId").and_then(Value::as_str) {
+            Some(b) if b.starts_with("UC") => {
+                artist_id.get_or_insert_with(|| b.to_string());
+                artists.push(text.to_string());
+            }
+            Some(b) if b.starts_with("MPRE") => {
+                album = text.to_string();
+                album_id = Some(b.to_string());
+            }
+            _ => {}
+        }
+    }
+    if artists.is_empty() {
+        // Unlinked artists come as the first plain run.
+        artists.extend(byline.first().and_then(|r| r.get("text")?.as_str()).map(String::from));
+    }
+    Some(Track {
+        source: Source::YouTube,
+        id,
+        title,
+        artist: artists.join(", "),
+        album,
+        duration_ms: parse_duration(&text_of(v.get("lengthText").unwrap_or(&Value::Null))),
+        art: thumbnail(v.get("thumbnail").unwrap_or(&Value::Null)),
+        artist_id,
+        album_id,
+    })
+}
+
+/// An artist's page: the songs shelf, then each carousel of albums, playlists or artists.
+/// Carousels of videos are left out.
+fn parse_artist_page(v: &Value) -> ArtistPage {
+    // The header's one renderer (immersive, visual or plain) holds the name as its own title.
+    let name = v
+        .get("header")
+        .and_then(Value::as_object)
+        .and_then(|h| h.values().find_map(|r| r.get("title")))
+        .map(text_of)
+        .unwrap_or_default();
+    let mut page = ArtistPage { name, ..Default::default() };
+    let mut shelves = Vec::new();
+    walk(v.get("contents").unwrap_or(&Value::Null), "musicShelfRenderer", &mut shelves);
+    if let Some(shelf) = shelves.first() {
+        page.songs = collect_tracks(std::slice::from_ref(*shelf));
+        let all = shelf.pointer("/bottomEndpoint/browseEndpoint/browseId").and_then(Value::as_str);
+        page.all_songs = all.filter(|id| id.starts_with("VL")).map(|id| Collection {
+            source: Source::YouTube,
+            kind: CollectionKind::Playlist,
+            id: id.to_string(),
+            title: format!("{}: all songs", page.name),
+            subtitle: String::new(),
+            artist: Some(page.name.clone()),
+            art: None,
+            spotify_uri: None,
+            mine: false,
+        });
+    }
+    let mut carousels = Vec::new();
+    walk(v.get("contents").unwrap_or(&Value::Null), "musicCarouselShelfRenderer", &mut carousels);
+    for c in carousels {
+        let title = c.pointer("/header/musicCarouselShelfBasicHeaderRenderer/title").map(text_of).unwrap_or_default();
+        let mut tiles = Vec::new();
+        walk(c.get("contents").unwrap_or(&Value::Null), "musicTwoRowItemRenderer", &mut tiles);
+        let rows: Vec<Row> = tiles
+            .into_iter()
+            .filter_map(|t| match browse_id(t) {
+                Some(id) if id.starts_with("UC") => Some(Row::Artist(Artist {
+                    source: Source::YouTube,
+                    id: id.to_string(),
+                    name: text_of(t.get("title")?),
+                })),
+                _ => parse_tile(t).map(Row::Collection),
+            })
+            .collect();
+        if !title.is_empty() && !rows.is_empty() {
+            page.shelves.push((title, rows));
+        }
+    }
+    page
 }
 
 fn collect_collections(pages: &[Value]) -> Vec<Collection> {
@@ -574,6 +706,7 @@ fn parse_tile(t: &Value) -> Option<Collection> {
         artist: artists_from_runs(&sub_runs),
         art: thumbnail(t.get("thumbnailRenderer").unwrap_or(&Value::Null)),
         spotify_uri: None,
+        mine: false,
     })
 }
 
@@ -598,6 +731,7 @@ fn parse_collection_row(r: &Value) -> Option<Collection> {
         artist: artists_from_runs(&sub_runs),
         art: thumbnail(r.get("thumbnail").unwrap_or(&Value::Null)),
         spotify_uri: None,
+        mine: false,
     })
 }
 

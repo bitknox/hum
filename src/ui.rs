@@ -271,13 +271,35 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     status_line(f.buffer_mut(), app, Rect::new(margin, h - 1, w - 2 * margin, 1));
 
     if app.help {
-        let (hw, hh) = (60, 17);
+        let (hw, hh) = (60, 18);
         let r = Rect::new(w.saturating_sub(hw) / 2, h.saturating_sub(hh) / 2, hw, hh).intersection(area);
         f.render_widget(Clear, r);
         help(f.buffer_mut(), r, &t);
+    } else if let Some(m) = &app.menu {
+        let (mw, mh) = (56, m.items.len() as u16 + 5);
+        let r = Rect::new(w.saturating_sub(mw) / 2, h.saturating_sub(mh) / 2, mw, mh).intersection(area);
+        f.render_widget(Clear, r);
+        song_menu(f.buffer_mut(), r, m, &t);
     } else if let Some(c) = cursor {
         f.set_cursor_position(c);
     }
+}
+
+/// What `m` offers for a song, over whatever is on screen.
+fn song_menu(buf: &mut Buffer, r: Rect, m: &crate::app::SongMenu, t: &Theme) {
+    pane(buf, r, t, Some(&m.track.title), None, true);
+    let end = r.right() - 3;
+    let dx = r.x + 3 + m.items.iter().map(|i| width(i.label())).max().unwrap_or(0) + 3;
+    for (i, item) in m.items.iter().enumerate() {
+        let y = r.y + 2 + i as u16;
+        let hot = i == m.sel;
+        if hot {
+            put(buf, r.x + 1, y, "▌", end, t.of(t.accent));
+        }
+        put(buf, r.x + 3, y, item.label(), end, if hot { t.bold(t.accent) } else { t.of(t.fg) });
+        put(buf, dx, y, &trunc(m.detail(*item), end.saturating_sub(dx)), end, t.dim());
+    }
+    hints(buf, end, r.bottom() - 2, &[("enter", "go"), ("esc", "close")], t);
 }
 
 /// Rows of cover in the stage, and the columns that keep it square.
@@ -800,6 +822,9 @@ fn count_of(app: &App, key: &PageKey) -> Option<(String, Style)> {
         Some((app.spinner().to_string(), t.of(t.accent)))
     } else if p.error.is_some() {
         Some(("!".into(), t.bold(t.warn)))
+    } else if matches!(key, PageKey::Artist(..)) {
+        // A mix of songs, records and artists adds up to nothing useful.
+        None
     } else if p.loaded {
         let n = p.rows.iter().filter(|r| matches!(r, Row::Track(_) | Row::Collection(_))).count();
         Some((crate::app::thousands(n), t.dim()))
@@ -825,8 +850,14 @@ fn heading(buf: &mut Buffer, app: &App, x: u16, y: u16, right: u16) -> Option<Po
             }
         }
         Tab::Home if app.stack.len() == 1 => {}
-        Tab::Source(_) | Tab::Home => {
-            let parent = if app.tab() == Tab::Home { "Home" } else { list_label(app.root_key()) };
+        _ if app.stack.len() > 1 => {
+            let parent = match app.tab() {
+                Tab::Home => "Home",
+                Tab::Queue => "Queue",
+                Tab::Search => "Search",
+                Tab::Settings => "Settings",
+                Tab::Source(_) => list_label(app.root_key()),
+            };
             let mut cx = put(buf, x, y, parent, right, t.dim());
             cx = put(buf, cx, y, "  ›  ", right, t.dim());
             let title = app.page().map(|p| p.title.clone()).unwrap_or_default();
@@ -876,6 +907,8 @@ fn heading(buf: &mut Buffer, app: &App, x: u16, y: u16, right: u16) -> Option<Po
             };
             put(buf, x, y, &format!("Changes save to {shown}"), right, t.dim());
         }
+        // A place's top, handled above.
+        Tab::Home | Tab::Source(_) => {}
     }
     None
 }
@@ -991,7 +1024,10 @@ fn list(buf: &mut Buffer, app: &mut App, x: u16, head_y: u16, y: u16, w: u16, h:
         match row {
             Row::Header(text) => {
                 put(buf, x + 3, yy, text, right, t.dim().add_modifier(Modifier::BOLD));
-                let n = page.rows[i + 1..].iter().take_while(|r| r.selectable()).count();
+                // Rows of the kind the heading is about: songs, not the list of all of them after.
+                let run = || page.rows[i + 1..].iter().take_while(|r| r.selectable());
+                let kind = run().next().map(std::mem::discriminant);
+                let n = run().filter(|r| Some(std::mem::discriminant(*r)) == kind).count();
                 rput(buf, right, yy, &n.to_string(), t.dim());
             }
             Row::Note(text) => {
@@ -1022,6 +1058,11 @@ fn list(buf: &mut Buffer, app: &mut App, x: u16, head_y: u16, y: u16, w: u16, h:
                     sst,
                     if hot { sel_shown } else { None },
                 );
+            }
+            Row::Artist(a) => {
+                let (tst, sst) = if hot { (t.bold(t.accent), t.of(t.accent)) } else { (t.of(t.fg), t.dim()) };
+                let shown = if hot { sel_shown } else { None };
+                cols.draw(buf, &t, x, yy, &a.name, "Artist", "", "", Some(a.source), tst, sst, shown);
             }
             Row::PlayContext(c) => {
                 let st = if hot { t.bold(t.accent) } else { t.of(t.fg) };
@@ -1161,10 +1202,11 @@ fn help(buf: &mut Buffer, r: Rect, t: &Theme) {
         ("/", Some("search")),
         ("a", Some("add to queue")),
         ("d", Some("remove from queue")),
+        ("m", Some("artist, album")),
         ("R", Some("reload")),
     ];
     let end = r.right() - 1;
-    for (col, items) in [(r.x + 3, left), (r.x + 29, rightc)] {
+    for (col, items) in [(r.x + 3, left), (r.x + 32, rightc)] {
         for (y, (k, l)) in (r.y + 2..).zip(items.iter()) {
             if y >= r.bottom() - 1 {
                 break;
@@ -1190,8 +1232,11 @@ fn status_line(buf: &mut Buffer, app: &App, r: Rect) {
     let page = app.page();
     // Esc only does something inside a place; at a place's top, ← → is the way out.
     let deep = app.stack.len() > 1;
+    let song = matches!(page.and_then(|p| p.selected()), Some(Row::Track(_)));
     let keys: &[(&str, &str)] = if app.help {
         &[("?", "close"), ("q", "quit")]
+    } else if app.menu.is_some() {
+        &[("enter", "go"), ("esc", "close")]
     } else if app.full {
         &[
             ("v", "library"),
@@ -1199,6 +1244,7 @@ fn status_line(buf: &mut Buffer, app: &App, r: Rect) {
             ("f", if app.is_liked() { "unlike" } else { "like" }),
             ("l", "lyrics"),
             ("b", "bars"),
+            ("m", "more"),
             ("?", "keys"),
         ]
     } else if app.search.editing {
@@ -1211,12 +1257,18 @@ fn status_line(buf: &mut Buffer, app: &App, r: Rect) {
         &[("R", "retry"), ("← →", "tabs"), ("?", "keys")]
     } else if *key == PageKey::Queue && app.now.context.is_some() {
         &[("enter", "play from here"), ("← →", "tabs"), ("v", "now playing"), ("?", "keys")]
+    } else if *key == PageKey::Queue && song {
+        &[("enter", "play"), ("d", "remove"), ("m", "more"), ("← →", "tabs"), ("v", "now playing"), ("?", "keys")]
     } else if *key == PageKey::Queue {
         &[("enter", "play"), ("d", "remove"), ("← →", "tabs"), ("v", "now playing"), ("?", "keys")]
+    } else if *key == PageKey::Search && song {
+        &[("enter", "play"), ("a", "queue"), ("m", "more"), ("/", "new search"), ("?", "keys")]
     } else if *key == PageKey::Search {
         &[("enter", "play"), ("a", "queue"), ("/", "new search"), ("?", "keys")]
     } else if matches!(page.and_then(|p| p.selected()), Some(Row::Collection(_))) {
         &[("enter", "open"), ("a", "queue"), ("← →", "tabs"), ("?", "keys")]
+    } else if matches!(page.and_then(|p| p.selected()), Some(Row::Artist(_))) {
+        &[("enter", "open"), ("esc", "back"), ("?", "keys")]
     } else if page.is_none_or(|p| p.selected().is_none()) {
         if deep {
             &[("esc", "back"), ("← →", "tabs"), ("?", "keys")]
@@ -1224,9 +1276,9 @@ fn status_line(buf: &mut Buffer, app: &App, r: Rect) {
             &[("← →", "tabs"), ("/", "search"), ("?", "keys")]
         }
     } else if !deep {
-        &[("enter", "play"), ("a", "queue"), ("← →", "tabs"), ("/", "search"), ("?", "keys")]
+        &[("enter", "play"), ("a", "queue"), ("m", "more"), ("← →", "tabs"), ("/", "search"), ("?", "keys")]
     } else {
-        &[("enter", "play"), ("a", "queue"), ("esc", "back"), ("?", "keys")]
+        &[("enter", "play"), ("a", "queue"), ("m", "more"), ("esc", "back"), ("?", "keys")]
     };
     let right = r.right();
     let hint_x = hints(buf, right, r.y, keys, t);

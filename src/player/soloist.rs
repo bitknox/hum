@@ -211,7 +211,7 @@ fn track_from_item(item: &Value) -> Option<Track> {
         .map(String::from);
     // Only look inside this item, never in sibling data like the queue.
     let duration_ms = find(item, "duration_ms").and_then(Value::as_u64);
-    Some(Track { source: Source::Spotify, id: uri, title, artist, album, duration_ms, art })
+    Some(Track { source: Source::Spotify, id: uri, title, artist, album, duration_ms, art, ..Default::default() })
 }
 
 impl Session {

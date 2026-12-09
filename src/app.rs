@@ -3,7 +3,7 @@
 
 use crate::config::{self, Config};
 use crate::media::Media;
-use crate::model::{Collection, CollectionKind, Lyrics, Row, Source, Track};
+use crate::model::{Artist, ArtistPage, Collection, CollectionKind, Lyrics, Row, SongLinks, Source, Track};
 use crate::player::mpv::Mpv;
 use crate::player::soloist::Soloist;
 use crate::player::{Events, Kind, PlayerEvent, SoloistState};
@@ -36,6 +36,7 @@ pub enum PageKey {
     Playlists(Source),
     Albums(Source),
     Collection(Source, String),
+    Artist(Source, String),
     Settings,
 }
 
@@ -46,7 +47,8 @@ impl PageKey {
             | PageKey::Liked(s)
             | PageKey::Playlists(s)
             | PageKey::Albums(s)
-            | PageKey::Collection(s, _) => Some(*s),
+            | PageKey::Collection(s, _)
+            | PageKey::Artist(s, _) => Some(*s),
             _ => None,
         }
     }
@@ -156,7 +158,8 @@ impl Tab {
             | PageKey::Liked(s)
             | PageKey::Playlists(s)
             | PageKey::Albums(s)
-            | PageKey::Collection(s, _) => Tab::Source(*s),
+            | PageKey::Collection(s, _)
+            | PageKey::Artist(s, _) => Tab::Source(*s),
         }
     }
 }
@@ -217,7 +220,10 @@ pub enum AppMsg {
     Input(Event),
     Player(PlayerEvent),
     Media(MediaControlEvent),
-    Loaded(PageKey, Result<Vec<Row>, PageError>),
+    /// A page's rows, and its title when only the service knew it.
+    Loaded(PageKey, Result<(Vec<Row>, Option<String>), PageError>),
+    /// Where a song's artist or album is, asked for from its menu.
+    Links(MenuItem, Result<SongLinks, String>),
     Search(u64, Source, Result<(Vec<Track>, Vec<Collection>), String>),
     Enqueue(String, Result<Vec<Track>, String>),
     Art(String, Result<image::DynamicImage, String>),
@@ -293,6 +299,62 @@ impl Client {
             Client::Sp(c) => c.search(q).await,
         }
     }
+    async fn artist(&self, id: &str) -> Result<ArtistPage> {
+        match self {
+            Client::Yt(c) => c.artist(id).await,
+            Client::Sp(c) => c.artist(id).await,
+        }
+    }
+    async fn links(&self, id: &str) -> Result<SongLinks> {
+        match self {
+            Client::Yt(c) => c.links(id).await,
+            Client::Sp(c) => c.links(id).await,
+        }
+    }
+}
+
+/// What `m` offers for a song.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MenuItem {
+    Artist,
+    Album,
+}
+
+impl MenuItem {
+    pub fn label(self) -> &'static str {
+        match self {
+            MenuItem::Artist => "Go to the artist",
+            MenuItem::Album => "Go to the album",
+        }
+    }
+}
+
+/// The song menu: a song and what can be done with it.
+pub struct SongMenu {
+    pub track: Track,
+    pub items: Vec<MenuItem>,
+    pub sel: usize,
+}
+
+impl SongMenu {
+    fn new(track: Track) -> Option<Self> {
+        let mut items = Vec::new();
+        if !track.artist.is_empty() {
+            items.push(MenuItem::Artist);
+        }
+        if !track.album.is_empty() {
+            items.push(MenuItem::Album);
+        }
+        (!items.is_empty()).then_some(Self { track, items, sel: 0 })
+    }
+
+    /// What the item leads to, to show beside it.
+    pub fn detail(&self, item: MenuItem) -> &str {
+        match item {
+            MenuItem::Artist => &self.track.artist,
+            MenuItem::Album => &self.track.album,
+        }
+    }
 }
 
 pub struct App {
@@ -346,6 +408,8 @@ pub struct App {
     pub liked: Option<(String, Option<bool>)>,
     pub search: SearchState,
     pub help: bool,
+    /// The song menu, while it is open.
+    pub menu: Option<SongMenu>,
     pub status: Option<Status>,
     /// Rows the list pane showed last frame, for paging keys.
     pub list_h: usize,
@@ -449,6 +513,7 @@ impl App {
             liked: None,
             search: SearchState { query: String::new(), editing: false, seq: 0, results: HashMap::new(), pending: 0 },
             help: false,
+            menu: None,
             status: None,
             list_h: 10,
             picker,
@@ -731,7 +796,7 @@ impl App {
             PageKey::Liked(s) => format!("{} · Liked songs", s.name()),
             PageKey::Playlists(s) => format!("{} · Playlists", s.name()),
             PageKey::Albums(s) => format!("{} · Albums", s.name()),
-            PageKey::Collection(..) => String::new(),
+            PageKey::Collection(..) | PageKey::Artist(..) => String::new(),
             PageKey::Settings => "Settings".into(),
         }
     }
@@ -877,6 +942,83 @@ impl App {
         }
     }
 
+    fn open_artist(&mut self, a: Artist) {
+        let key = PageKey::Artist(a.source, a.id.clone());
+        let page = self.pages.entry(key.clone()).or_insert_with(|| Page::new(a.name.clone()));
+        let need = !page.loaded && !page.loading;
+        self.stack.push(key.clone());
+        if need {
+            self.load(key);
+        }
+    }
+
+    /// Opens what a song menu chose, on top of the place you're in. Settings has no songs, so
+    /// from there it opens over Home.
+    fn go(&mut self, item: MenuItem, links: SongLinks) {
+        let what = match item {
+            MenuItem::Artist => "who made this song",
+            MenuItem::Album => "which album this song is on",
+        };
+        if *self.root_key() == PageKey::Settings {
+            self.open_root(PageKey::Home);
+        }
+        match (item, links.artist, links.album) {
+            (MenuItem::Artist, Some(a), _) => self.open_artist(a),
+            (MenuItem::Album, _, Some(c)) => self.open_collection(c),
+            _ => {
+                self.say(Kind::Warn, format!("The service didn't say {what}"));
+                return;
+            }
+        }
+        self.full = false;
+    }
+
+    /// The song `m` is about: the selected one in a list, or the playing one in now playing.
+    fn menu_song(&self) -> Option<Track> {
+        if self.full {
+            return self.current_track().filter(|_| self.now.state != PlayState::Idle).cloned();
+        }
+        match self.page().and_then(|p| p.selected()) {
+            Some(Row::Track(t)) => Some(t.clone()),
+            _ => None,
+        }
+    }
+
+    fn choose(&mut self) {
+        let Some(m) = self.menu.take() else { return };
+        let Some(&item) = m.items.get(m.sel) else { return };
+        let links = SongLinks::of(&m.track);
+        let known = match item {
+            MenuItem::Artist => links.artist.is_some(),
+            MenuItem::Album => links.album.is_some(),
+        };
+        if known {
+            self.go(item, links);
+            return;
+        }
+        let Some(client) = self.client(m.track.source) else {
+            self.say(Kind::Warn, format!("{} isn't connected", m.track.source.name()));
+            return;
+        };
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let r = client.links(&m.track.id).await.map_err(|e| first_line(&e));
+            let _ = tx.send(AppMsg::Links(item, r));
+        });
+    }
+
+    fn menu_key(&mut self, k: KeyEvent) {
+        let Some(m) = &mut self.menu else { return };
+        match k.code {
+            KeyCode::Char('j') | KeyCode::Down => m.sel = (m.sel + 1).min(m.items.len() - 1),
+            KeyCode::Char('k') | KeyCode::Up => m.sel = m.sel.saturating_sub(1),
+            KeyCode::Enter => self.choose(),
+            KeyCode::Esc | KeyCode::Char('m') => self.menu = None,
+            KeyCode::Char('q') => self.quit = true,
+            _ => {}
+        }
+    }
+
     fn load(&mut self, key: PageKey) {
         self.ensure_page(&key);
         let Some(src) = key.source() else { return };
@@ -906,12 +1048,15 @@ impl App {
         });
     }
 
-    fn on_loaded(&mut self, key: PageKey, r: Result<Vec<Row>, PageError>) {
+    fn on_loaded(&mut self, key: PageKey, r: Result<(Vec<Row>, Option<String>), PageError>) {
         let Some(page) = self.pages.get_mut(&key) else { return };
         page.loading = false;
         page.loaded = true;
         match r {
-            Ok(rows) => {
+            Ok((rows, title)) => {
+                if let Some(t) = title.filter(|t| !t.is_empty()) {
+                    page.title = t;
+                }
                 page.error = None;
                 page.rows = rows;
                 page.fix_sel();
@@ -1520,6 +1665,10 @@ impl App {
             AppMsg::Player(e) => self.on_player(e),
             AppMsg::Media(e) => self.on_media(e),
             AppMsg::Loaded(key, r) => self.on_loaded(key, r),
+            AppMsg::Links(item, r) => match r {
+                Ok(links) => self.go(item, links),
+                Err(e) => self.say(Kind::Error, e),
+            },
             AppMsg::Search(seq, src, r) => self.on_search(seq, src, r),
             AppMsg::Enqueue(title, r) => match r {
                 Ok(tracks) if !tracks.is_empty() => {
@@ -1602,6 +1751,10 @@ impl App {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && k.code == KeyCode::Char('c') {
             self.quit = true;
+            return;
+        }
+        if self.menu.is_some() {
+            self.menu_key(k);
             return;
         }
         if self.help {
@@ -1694,6 +1847,11 @@ impl App {
                 self.say(Kind::Info, if self.cfg.bars { "Bars on" } else { "Bars off" });
             }
             KeyCode::Char('v') => self.full = true,
+            KeyCode::Char('m') => match self.menu_song() {
+                Some(t) => self.menu = SongMenu::new(t),
+                None if self.full => self.say(Kind::Info, "Nothing is playing"),
+                None => {}
+            },
             _ if self.full => {}
             KeyCode::Tab => self.step_tab(1),
             KeyCode::BackTab => self.step_tab(-1),
@@ -1821,6 +1979,7 @@ impl App {
                 self.played_from_page();
             }
             Row::Collection(c) => self.open_collection(c),
+            Row::Artist(a) => self.open_artist(a),
             Row::PlayContext(c) => self.play_context(&c),
             _ => {}
         }
@@ -1910,7 +2069,43 @@ fn context_rows(c: Collection, why: &str) -> Vec<Row> {
     vec![Row::Note(why.to_string()), Row::Note(String::new()), Row::PlayContext(c)]
 }
 
-async fn fetch(key: &PageKey, client: Client, coll: Option<Collection>) -> Result<Vec<Row>, PageError> {
+async fn fetch(
+    key: &PageKey,
+    client: Client,
+    coll: Option<Collection>,
+) -> Result<(Vec<Row>, Option<String>), PageError> {
+    if let PageKey::Artist(_, id) = key {
+        let a = client.artist(id).await.map_err(|e| PageError { title: first_line(&e), command: None })?;
+        let name = a.name.clone();
+        return Ok((artist_rows(a), Some(name)));
+    }
+    fetch_rows(key, client, coll).await.map(|rows| (rows, None))
+}
+
+/// An artist's songs, then each of the service's shelves under its own heading.
+pub(crate) fn artist_rows(a: ArtistPage) -> Vec<Row> {
+    let mut rows = Vec::new();
+    if !a.songs.is_empty() {
+        rows.push(Row::Header("Songs".into()));
+        rows.extend(a.songs.into_iter().map(Row::Track));
+    }
+    if let Some(all) = a.all_songs {
+        rows.push(Row::Collection(all));
+    }
+    for (title, shelf) in a.shelves {
+        if !rows.is_empty() {
+            rows.push(Row::Note(String::new()));
+        }
+        rows.push(Row::Header(title));
+        rows.extend(shelf);
+    }
+    if rows.is_empty() {
+        rows.push(Row::Note("The service has nothing here for this artist.".into()));
+    }
+    rows
+}
+
+async fn fetch_rows(key: &PageKey, client: Client, coll: Option<Collection>) -> Result<Vec<Row>, PageError> {
     let fail = |e: anyhow::Error| PageError { title: first_line(&e), command: None };
     let tracks_or_note = |t: Vec<Track>, note: &str| {
         if t.is_empty() { vec![Row::Note(note.into())] } else { t.into_iter().map(Row::Track).collect() }
@@ -1959,7 +2154,7 @@ async fn fetch(key: &PageKey, client: Client, coll: Option<Collection>) -> Resul
             }
             Ok(tracks_or_note(tracks, "This is empty."))
         }
-        PageKey::Home | PageKey::Queue | PageKey::Search | PageKey::Settings => Ok(Vec::new()),
+        PageKey::Home | PageKey::Queue | PageKey::Search | PageKey::Settings | PageKey::Artist(..) => Ok(Vec::new()),
     }
 }
 

@@ -47,6 +47,7 @@ mod tests {
             artist: None,
             art: None,
             spotify_uri: None,
+            mine: false,
         }
     }
 

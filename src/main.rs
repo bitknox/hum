@@ -89,6 +89,57 @@ fn main() {
             }
             Ok(())
         }
+        ["__ytraw", endpoint, body, file] => block(async {
+            // One raw YouTube Music answer, asked signed out, to a file. Prints nothing from it.
+            let cfg = config::Config::load()?;
+            let v = youtube::YouTube::new(&cfg.cookies_path())?.raw(endpoint, serde_json::from_str(body)?).await?;
+            std::fs::write(file, serde_json::to_string_pretty(&v)?)?;
+            Ok(())
+        }),
+        ["__artist", source, id] => block(async {
+            // An artist's page as each service sends it, and a song's links. Reads only.
+            let cfg = config::Config::load()?;
+            let (page, links) = match *source {
+                "spotify" => {
+                    let sp = spotify::Spotify::connect().await?;
+                    // "first": whoever made the newest song in Liked Songs.
+                    let id = if *id == "first" {
+                        sp.liked_songs().await?.first().and_then(|t| t.artist_id.clone()).unwrap_or_default()
+                    } else {
+                        id.to_string()
+                    };
+                    let p = sp.artist(&id).await?;
+                    let l = match p.songs.first() {
+                        Some(t) => Some(sp.links(&t.id).await?),
+                        None => None,
+                    };
+                    (p, l)
+                }
+                _ => {
+                    let yt = youtube::YouTube::new(&cfg.cookies_path())?;
+                    let p = yt.artist(id).await?;
+                    if let Some(all) = &p.all_songs {
+                        println!("all songs holds {}", yt.collection_tracks(all).await?.len());
+                    }
+                    let l = match p.songs.first() {
+                        Some(t) => Some(yt.links(&t.id).await?),
+                        None => None,
+                    };
+                    (p, l)
+                }
+            };
+            println!("{}: {} songs, all songs {:?}", page.name, page.songs.len(), page.all_songs.map(|c| c.id));
+            for t in page.songs.iter().take(3) {
+                println!("  {} | {} | artist {:?} album {:?}", t.title, t.album, t.artist_id, t.album_id);
+            }
+            for (title, rows) in &page.shelves {
+                println!("{title}: {}", rows.len());
+            }
+            if let Some(l) = links {
+                println!("links: {:?} / {:?}", l.artist.map(|a| a.name), l.album.map(|c| (c.title, c.id)));
+            }
+            Ok(())
+        }),
         ["__liked", source, id] => block(async {
             // Whether the service has the song liked. Reads only.
             let cfg = config::Config::load()?;

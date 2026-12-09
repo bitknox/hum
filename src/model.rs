@@ -1,7 +1,8 @@
 //! The few types everything else shares.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Source {
+    #[default]
     YouTube,
     Spotify,
 }
@@ -15,7 +16,7 @@ impl Source {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Track {
     pub source: Source,
     /// YouTube video id, or a `spotify:track:` URI.
@@ -25,6 +26,13 @@ pub struct Track {
     pub album: String,
     pub duration_ms: Option<u64>,
     pub art: Option<String>,
+    /// The first artist: a YouTube Music channel id or a Spotify id. None when the list that
+    /// held the song didn't say; `Client::links` finds it then.
+    #[serde(default)]
+    pub artist_id: Option<String>,
+    /// A YouTube Music album browse id or a Spotify album id.
+    #[serde(default)]
+    pub album_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -46,6 +54,58 @@ pub struct Collection {
     /// Spotify only hands out the tracks of playlists you own. Everything else
     /// can still be played as a whole, with Spotify running the track list.
     pub spotify_uri: Option<String>,
+    /// Songs can be added to it: a playlist you own or edit with others.
+    #[serde(default)]
+    pub mine: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Artist {
+    pub source: Source,
+    /// A YouTube Music channel id, or a Spotify id.
+    pub id: String,
+    pub name: String,
+}
+
+/// An artist's page: their best-known songs, then shelves of their records and of artists fans
+/// also play, titled as the service titles them.
+#[derive(Debug, Clone, Default)]
+pub struct ArtistPage {
+    pub name: String,
+    pub songs: Vec<Track>,
+    /// Every song of theirs as one list, when the service has one.
+    pub all_songs: Option<Collection>,
+    /// Each holds `Row::Collection`s or `Row::Artist`s.
+    pub shelves: Vec<(String, Vec<Row>)>,
+}
+
+/// Where a song's artist and album are.
+#[derive(Debug, Clone, Default)]
+pub struct SongLinks {
+    pub artist: Option<Artist>,
+    pub album: Option<Collection>,
+}
+
+impl SongLinks {
+    /// What the song itself knows. The artist's name is a guess at the first of several; the
+    /// artist's page brings the real one.
+    pub fn of(t: &Track) -> Self {
+        let name = t.artist.split(", ").next().unwrap_or_default().to_string();
+        Self {
+            artist: t.artist_id.clone().map(|id| Artist { source: t.source, id, name }),
+            album: t.album_id.clone().map(|id| Collection {
+                source: t.source,
+                kind: CollectionKind::Album,
+                id,
+                title: t.album.clone(),
+                subtitle: t.artist.clone(),
+                artist: Some(t.artist.clone()),
+                art: t.art.clone(),
+                spotify_uri: None,
+                mine: false,
+            }),
+        }
+    }
 }
 
 /// One row in a list page.
@@ -54,6 +114,7 @@ pub enum Row {
     Header(String),
     Track(Track),
     Collection(Collection),
+    Artist(Artist),
     /// "Play this whole thing on Spotify" for playlists we can't list.
     PlayContext(Collection),
     Note(String),
