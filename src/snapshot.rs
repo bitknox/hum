@@ -868,7 +868,7 @@ mod tests {
         // Settings doesn't hold on to the arrows, even on a choice row.
         app.demo_open(PageKey::Settings, 0);
         press(&mut app, KeyCode::Left);
-        assert_eq!(app.stack, vec![PageKey::Albums(Source::Spotify)]);
+        assert_eq!(app.stack, vec![PageKey::Browse(Source::Spotify)], "← from the right lands on the last list");
 
         // From Home, where hum opens, → visits every place in order, and ← at either end stays put.
         app.demo_open(PageKey::Home, 0);
@@ -886,6 +886,85 @@ mod tests {
         assert_eq!(seen.len(), 13, "{seen:?}");
         press(&mut app, KeyCode::Right);
         assert_eq!(app.stack, vec![PageKey::Settings]);
+    }
+
+    #[test]
+    fn the_mouse_clicks_what_is_drawn_where_it_is_drawn() {
+        use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        playing(&mut app, 0, PlayState::Paused, 0);
+        app.demo_open(PageKey::Liked(Source::YouTube), 0);
+        let mouse = |app: &mut App, kind, x: u16, y: u16| {
+            app.on_mouse(MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE })
+        };
+        let click = |app: &mut App, (x, y): (u16, u16)| mouse(app, MouseEventKind::Down(MouseButton::Left), x, y);
+        // Where some text was drawn, found the way a person would: by reading the screen.
+        let at = |app: &mut App, needle: &str| {
+            let b = render(app, 120, 30).unwrap();
+            (0..b.area.height)
+                .find_map(|y| {
+                    let line: Vec<&str> = (0..b.area.width).map(|x| b[(x, y)].symbol()).collect();
+                    (0..line.len()).find(|&x| line[x..].concat().starts_with(needle)).map(|x| (x as u16, y))
+                })
+                .unwrap_or_else(|| panic!("{needle} isn't on screen"))
+        };
+
+        // A service's list, then a tab.
+        let p = at(&mut app, "Playlists");
+        click(&mut app, p);
+        assert_eq!(app.stack, vec![PageKey::Playlists(Source::YouTube)]);
+        let p = at(&mut app, "Queue");
+        click(&mut app, p);
+        assert_eq!(app.stack, vec![PageKey::Queue]);
+
+        // One click on a row chooses it; the wheel moves from there.
+        app.demo_open(PageKey::Liked(Source::YouTube), 0);
+        let title = match &app.page().unwrap().rows[2] {
+            Row::Track(t) => t.title.clone(),
+            _ => unreachable!(),
+        };
+        let p = at(&mut app, &title);
+        click(&mut app, p);
+        assert_eq!(app.page().unwrap().sel, 2);
+        mouse(&mut app, MouseEventKind::ScrollDown, p.0, p.1);
+        assert_eq!(app.page().unwrap().sel, 3);
+
+        // The wheel over the volume turns it.
+        let p = at(&mut app, "vol 70");
+        mouse(&mut app, MouseEventKind::ScrollUp, p.0, p.1);
+        assert_eq!(app.volume, 75);
+
+        // The progress bar seeks to where it's clicked: its middle is half the song.
+        let (bar_x, bar_w) = app
+            .hits
+            .borrow()
+            .iter()
+            .find_map(|(_, h)| if let crate::app::Hit::Seek { x, w } = h { Some((*x, *w)) } else { None })
+            .unwrap();
+        let bar_y = app.hits.borrow().iter().find(|(_, h)| matches!(h, crate::app::Hit::Seek { .. })).unwrap().0.y;
+        click(&mut app, (bar_x + bar_w / 2, bar_y));
+        let half = app.current_track().unwrap().duration_ms.unwrap() / 2;
+        assert!(app.position().abs_diff(half) < half / 10, "{} near {half}", app.position());
+
+        // In the song menu, a click on an item chooses it, and one outside closes the menu.
+        press(&mut app, KeyCode::Char('m'));
+        render(&mut app, 120, 30).unwrap();
+        click(&mut app, (0, 0));
+        assert!(app.menu.is_none());
+        press(&mut app, KeyCode::Char('m'));
+        demo_artist(&mut app);
+        let p = at(&mut app, "Go to the artist");
+        click(&mut app, p);
+        assert!(app.menu.is_none());
+        assert!(matches!(app.stack.last(), Some(PageKey::Artist(..))), "{:?}", app.stack);
+
+        // Switched off, the mouse does nothing.
+        app.cfg.mouse = false;
+        let p = at(&mut app, "Home");
+        click(&mut app, p);
+        assert!(matches!(app.stack.last(), Some(PageKey::Artist(..))));
     }
 
     #[test]

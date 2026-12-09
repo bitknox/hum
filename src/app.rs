@@ -13,7 +13,9 @@ use crate::spotify::{Device, Spotify};
 use crate::theme::Theme;
 use crate::youtube::YouTube;
 use anyhow::Result;
-use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 use ratatui_image::picker::Picker;
@@ -445,6 +447,29 @@ fn findable(row: &Row) -> Option<String> {
 }
 
 /// The playlists a song can go into. Row 0 makes a new one; row i + 1 is `lists[i]`.
+/// What a click lands on. The screen records these as it draws.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Hit {
+    Tab(Tab),
+    /// One of a service's lists: Liked songs, Playlists and so on.
+    List(PageKey),
+    /// A row of the list on screen.
+    Row(usize),
+    /// A row in Settings, by its place in `settings::items()`.
+    Setting(usize),
+    /// The progress bar, from its first column, this wide.
+    Seek {
+        x: u16,
+        w: u16,
+    },
+    PlayPause,
+    Volume,
+    /// A menu, picker or help over the screen: clicks outside it close it.
+    Overlay,
+    /// A row in that menu or picker.
+    Choice(usize),
+}
+
 /// `c`: the account's Spotify Connect devices, to move playback to one.
 pub struct DevicePicker {
     /// None while they load.
@@ -545,6 +570,8 @@ pub struct App {
     pub menu: Option<SongMenu>,
     pub devices: Option<DevicePicker>,
     pub(crate) keys: crate::keys::Keys,
+    /// Where things were drawn last frame, for the mouse. Topmost last.
+    pub hits: std::cell::RefCell<Vec<(Rect, Hit)>>,
     pub find: Option<Find>,
     /// The row `d` was pressed on once, and when: a second press takes it out.
     removing: Option<(PageKey, usize, Instant)>,
@@ -664,6 +691,7 @@ impl App {
             menu: None,
             find: None,
             removing: None,
+            hits: Default::default(),
             keys,
             devices: None,
             restored: None,
@@ -874,7 +902,7 @@ impl App {
         }
         match self.tabs[to as usize] {
             // Coming from the right, land on the last list.
-            Tab::Source(s) if delta < 0 => self.arrive(PageKey::Albums(s)),
+            Tab::Source(s) if delta < 0 => self.arrive(library_keys(s).pop().unwrap_or(PageKey::Liked(s))),
             Tab::Source(s) => self.arrive(library_keys(s).remove(0)),
             // Passing through Search mustn't grab the arrows for typing.
             Tab::Home => self.arrive(PageKey::Home),
@@ -2141,6 +2169,7 @@ impl App {
     pub fn handle(&mut self, msg: AppMsg) {
         match msg {
             AppMsg::Input(Event::Key(k)) if k.kind != KeyEventKind::Release => self.on_key(k),
+            AppMsg::Input(Event::Mouse(m)) => self.on_mouse(m),
             AppMsg::Input(Event::Paste(s)) if self.settings.edit.is_some() => self.settings_paste(&s),
             AppMsg::Input(Event::Paste(s))
                 if self.menu.as_ref().and_then(|m| m.picker.as_ref()).is_some_and(|p| p.naming.is_some()) =>
@@ -2442,6 +2471,100 @@ impl App {
                 }
             }
             _ => self.list_key(k),
+        }
+    }
+
+    pub(crate) fn on_mouse(&mut self, m: MouseEvent) {
+        if !self.cfg.mouse || self.settings.edit.is_some() {
+            return;
+        }
+        let here = ratatui::layout::Position::new(m.column, m.row);
+        let hit = self.hits.borrow().iter().rev().find(|(r, _)| r.contains(here)).cloned();
+        let naming = self.menu.as_ref().and_then(|m| m.picker.as_ref()).is_some_and(|p| p.naming.is_some());
+        let press = |code| KeyEvent::from(code);
+        match m.kind {
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                let up = m.kind == MouseEventKind::ScrollUp;
+                let step = press(if up { KeyCode::Up } else { KeyCode::Down });
+                if self.help || naming {
+                } else if self.menu.is_some() {
+                    self.menu_key(step);
+                } else if self.devices.is_some() {
+                    self.devices_key(step);
+                } else if matches!(hit, Some((_, Hit::Volume))) {
+                    self.set_volume(self.volume as i32 + if up { 5 } else { -5 });
+                } else if self.full {
+                } else if self.current_key() == &PageKey::Settings {
+                    self.settings_key(step);
+                } else {
+                    self.with_page(|p| p.move_sel(if up { -1 } else { 1 }));
+                }
+            }
+            MouseEventKind::Down(MouseButton::Left) => self.click(hit.map(|(_, h)| h), m.column),
+            _ => {}
+        }
+    }
+
+    fn click(&mut self, hit: Option<Hit>, col: u16) {
+        if self.help {
+            self.help = false;
+            return;
+        }
+        if self.menu.is_some() || self.devices.is_some() {
+            match hit {
+                // Rows are only drawn, and so only hit, while they show.
+                Some(Hit::Choice(i)) => {
+                    let enter = KeyEvent::from(KeyCode::Enter);
+                    if let Some(m) = &mut self.menu {
+                        match &mut m.picker {
+                            Some(p) => p.sel = i,
+                            None => m.sel = i,
+                        }
+                        self.menu_key(enter);
+                    } else if let Some(p) = &mut self.devices {
+                        p.sel = i;
+                        self.devices_key(enter);
+                    }
+                }
+                Some(Hit::Overlay) => {}
+                _ => {
+                    self.menu = None;
+                    self.devices = None;
+                }
+            }
+            return;
+        }
+        // A click elsewhere ends finding or typing a search, keeping what's chosen.
+        self.find = None;
+        self.search.editing = false;
+        match hit {
+            Some(Hit::Tab(tab)) => self.open_tab(tab),
+            Some(Hit::List(key)) => self.arrive(key),
+            Some(Hit::Row(i)) => {
+                let Some(p) = self.page_mut() else { return };
+                if !p.rows.get(i).is_some_and(Row::selectable) {
+                    return;
+                }
+                if p.sel == i {
+                    self.activate();
+                } else {
+                    p.sel = i;
+                }
+            }
+            Some(Hit::Setting(i)) => {
+                if self.settings.sel == i {
+                    self.settings_key(KeyEvent::from(KeyCode::Enter));
+                } else {
+                    self.settings.sel = i;
+                }
+            }
+            Some(Hit::Seek { x, w }) => {
+                let Some(d) = self.current_track().and_then(|t| t.duration_ms) else { return };
+                let at = (col.saturating_sub(x) as f64 + 0.5) / w.max(1) as f64;
+                self.seek_to((d as f64 * at.clamp(0.0, 1.0)) as u64);
+            }
+            Some(Hit::PlayPause) => self.toggle(),
+            _ => {}
         }
     }
 

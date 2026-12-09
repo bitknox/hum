@@ -342,6 +342,7 @@ fn run_tui() -> Result<()> {
     // (on macOS, media keys and Now Playing need it).
     std::thread::spawn(move || {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tui(cfg)));
+        ui::mouse(false);
         ratatui::restore();
         player::kill_children();
         let code = match r {
@@ -359,8 +360,10 @@ fn run_tui() -> Result<()> {
 
 fn tui(cfg: config::Config) -> Result<()> {
     let terminal = ratatui::init();
+    ui::mouse(cfg.mouse);
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        ui::mouse(false);
         player::kill_children();
         prev(info);
     }));
@@ -379,7 +382,14 @@ fn tui(cfg: config::Config) -> Result<()> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let keys = tx.clone();
     std::thread::spawn(move || {
+        use ratatui::crossterm::event::{Event, MouseEventKind};
         while let Ok(ev) = ratatui::crossterm::event::read() {
+            // Only clicks and the wheel do anything; moving the mouse would only wake the screen.
+            if let Event::Mouse(m) = &ev
+                && matches!(m.kind, MouseEventKind::Moved | MouseEventKind::Drag(_) | MouseEventKind::Up(_))
+            {
+                continue;
+            }
             if keys.send(app::AppMsg::Input(ev)).is_err() {
                 break;
             }

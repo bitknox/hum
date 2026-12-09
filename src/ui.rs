@@ -1,7 +1,7 @@
 //! Drawing, straight onto ratatui's buffer, following the hum design system:
 //! ANSI roles, no boxes, and the album art as the one large picture.
 
-use crate::app::{App, PageKey, PlayState, Tab, library_keys, list_label};
+use crate::app::{App, Hit, PageKey, PlayState, Tab, library_keys, list_label};
 use crate::model::{Row, Source, Track, fmt_duration};
 use crate::player::Kind;
 use crate::queue::Repeat;
@@ -231,10 +231,36 @@ fn src_color(t: &Theme, s: Source) -> Color {
 const STAGE_MIN_W: u16 = 100;
 const STAGE_MIN_H: u16 = 26;
 
+/// Clicks and the scroll wheel come to hum, or go back to the terminal.
+pub fn mouse(on: bool) {
+    use ratatui::crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+    if cfg!(test) {
+        return;
+    }
+    let mut out = std::io::stdout();
+    let _ = if on {
+        ratatui::crossterm::execute!(out, EnableMouseCapture)
+    } else {
+        ratatui::crossterm::execute!(out, DisableMouseCapture)
+    };
+}
+
+fn hit(app: &App, r: Rect, h: Hit) {
+    if r.width > 0 && r.height > 0 {
+        app.hits.borrow_mut().push((r, h));
+    }
+}
+
+/// A span of one line, from `x` up to `end`.
+fn span(x: u16, end: u16, y: u16) -> Rect {
+    Rect::new(x, y, end.saturating_sub(x), 1)
+}
+
 pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
     let t = app.theme;
     app.art_rect = None;
+    app.hits.borrow_mut().clear();
     if area.width < 80 || area.height < 24 {
         let buf = f.buffer_mut();
         let lines = [
@@ -276,6 +302,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         let r = Rect::new(w.saturating_sub(hw) / 2, h.saturating_sub(hh) / 2, hw, hh).intersection(area);
         f.render_widget(Clear, r);
         help(f.buffer_mut(), r, &t);
+        hit(app, r, Hit::Overlay);
     } else if let Some(m) = &app.menu {
         let rows = match &m.picker {
             None => m.items.len(),
@@ -285,6 +312,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         let (mw, mh) = (56, (rows as u16 + 5).min(h.saturating_sub(4)));
         let r = Rect::new(w.saturating_sub(mw) / 2, h.saturating_sub(mh) / 2, mw, mh).intersection(area);
         f.render_widget(Clear, r);
+        hit(app, r, Hit::Overlay);
         if let Some(c) = song_menu(f.buffer_mut(), r, app) {
             f.set_cursor_position(c);
         }
@@ -293,6 +321,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         let (mw, mh) = (56, (rows as u16 + 5).min(h.saturating_sub(4)));
         let r = Rect::new(w.saturating_sub(mw) / 2, h.saturating_sub(mh) / 2, mw, mh).intersection(area);
         f.render_widget(Clear, r);
+        hit(app, r, Hit::Overlay);
         device_picker(f.buffer_mut(), r, app, p);
     } else if let Some(c) = cursor {
         f.set_cursor_position(c);
@@ -331,6 +360,7 @@ fn device_picker(buf: &mut Buffer, r: Rect, app: &App, p: &crate::app::DevicePic
             (false, true) => "this hum".to_string(),
             _ => kind,
         };
+        hit(app, span(r.x + 1, end, y), Hit::Choice(i));
         let right = rput(buf, end, y, &note, if d.playing { t.of(t.secondary) } else { t.dim() });
         let style = if hot { t.bold(t.accent) } else { t.of(t.fg) };
         put(buf, r.x + 3, y, &trunc(&d.name, right.saturating_sub(r.x + 5)), right, style);
@@ -352,6 +382,7 @@ fn song_menu(buf: &mut Buffer, r: Rect, app: &App) -> Option<Position> {
     for (i, item) in m.items.iter().enumerate() {
         let y = r.y + 2 + i as u16;
         let hot = i == m.sel;
+        hit(app, span(r.x + 1, end, y), Hit::Choice(i));
         if hot {
             put(buf, r.x + 1, y, "▌", end, t.of(t.accent));
         }
@@ -387,6 +418,7 @@ fn list_picker(buf: &mut Buffer, r: Rect, app: &App, p: &crate::app::ListPicker)
     for (i, (title, has)) in rows.enumerate().skip(offset).take(room) {
         let y = y0 + (i - offset) as u16;
         let hot = i == p.sel;
+        hit(app, span(r.x + 1, end, y), Hit::Choice(i));
         if hot {
             put(buf, r.x + 1, y, "▌", end, t.of(t.accent));
         }
@@ -501,6 +533,7 @@ fn stage(f: &mut Frame, app: &mut App, r: Rect, art: Rect) {
     let playing = app.now.state == PlayState::Playing;
     let fill = if playing { t.of(t.accent) } else { t.dim() };
     bar(buf, r.x, y, r.width, frac(app, &tr), fill, track_style(&t));
+    hit(app, span(r.x, right, y), Hit::Seek { x: r.x, w: r.width });
     let pos = app.position();
     put(buf, r.x, y + 1, &fmt_duration(pos), right, t.dim());
     if let Some(d) = tr.duration_ms {
@@ -515,9 +548,11 @@ fn stage(f: &mut Frame, app: &mut App, r: Rect, art: Rect) {
         PlayState::Playing => put(buf, r.x, y, "▶ ", right, t.of(t.live)),
         _ => put(buf, r.x, y, "▮▮ ", right, t.dim()),
     };
+    hit(app, span(r.x, x, y), Hit::PlayPause);
     x = put(buf, x, y, "● ", right, t.of(src_color(&t, tr.source)));
     put(buf, x, y, tr.source.name(), right.saturating_sub(8), t.dim());
-    rput(buf, right, y, &format!("vol {}", app.volume), t.dim());
+    let vx = rput(buf, right, y, &format!("vol {}", app.volume), t.dim());
+    hit(app, span(vx, right, y), Hit::Volume);
     if y + 1 < bottom {
         toggles(buf, app, r.x, right, y + 1, t.accent);
     }
@@ -570,7 +605,8 @@ fn toggles(buf: &mut Buffer, app: &App, x: u16, right: u16, y: u16, tone: Color)
 
 fn indicators(buf: &mut Buffer, app: &App, x: u16, right: u16, y: u16) {
     toggles(buf, app, x, right, y, app.theme.accent);
-    rput(buf, right, y, &format!("vol {}", app.volume), app.theme.dim());
+    let vx = rput(buf, right, y, &format!("vol {}", app.volume), app.theme.dim());
+    hit(app, span(vx, right, y), Hit::Volume);
 }
 
 /// The player under the list on narrow screens.
@@ -605,12 +641,14 @@ fn strip(f: &mut Frame, app: &mut App, r: Rect) {
         PlayState::Playing => put(buf, tx, y, "▶  ", right, t.of(t.live)),
         _ => put(buf, tx, y, "▮▮ ", right, t.dim()),
     };
+    hit(app, span(tx, x, y), Hit::PlayPause);
     let pos = fmt_duration(app.position());
     x = put(buf, x, y, &pos, right, t.dim()) + 1;
     let dur = tr.duration_ms.map(fmt_duration).unwrap_or_default();
     let bw = right.saturating_sub(x + width(&dur) + 1);
     let fill = if playing { t.of(t.accent) } else { t.dim() };
     bar(buf, x, y, bw, frac(app, &tr), fill, track_style(&t));
+    hit(app, span(x, x + bw, y), Hit::Seek { x, w: bw });
     rput(buf, right, y, &dur, t.dim());
 
     let tw = {
@@ -620,7 +658,8 @@ fn strip(f: &mut Frame, app: &mut App, r: Rect) {
     let vol = format!("vol {}", app.volume);
     let ix = right.saturating_sub(tw + width(&vol) + if tw > 0 { 3 } else { 0 });
     toggles(buf, app, ix, right, r.y + 4, t.accent);
-    rput(buf, right, r.y + 4, &vol, t.dim());
+    let vx = rput(buf, right, r.y + 4, &vol, t.dim());
+    hit(app, span(vx, right, r.y + 4), Hit::Volume);
     next_line(buf, app, tx, ix.saturating_sub(3), r.y + 4);
 }
 
@@ -682,6 +721,7 @@ fn full_view(f: &mut Frame, app: &mut App) {
     let bx = (rw - bw) / 2;
     let fill = if playing { t.of(tone) } else { t.dim() };
     bar(buf, bx, y, bw, frac(app, &tr), fill, track_style(&t));
+    hit(app, span(bx, bx + bw, y), Hit::Seek { x: bx, w: bw });
     rput(buf, bx - 2, y, &fmt_duration(app.position()), t.dim());
     put(buf, bx + bw + 2, y, &tr.duration_ms.map(fmt_duration).unwrap_or_default(), w, t.dim());
     y += 2;
@@ -905,6 +945,7 @@ fn tabs(buf: &mut Buffer, app: &App, x: u16, y: u16, w: u16) {
         if let Some(c) = count {
             cx = put(buf, cx, y, &format!(" {c}"), right, t.dim());
         }
+        hit(app, self::span(start, cx, y), Hit::Tab(tab));
         cx += gap;
     }
     // The chosen tab is underlined in accent.
@@ -960,10 +1001,12 @@ fn heading(buf: &mut Buffer, app: &App, x: u16, y: u16, right: u16) -> Option<Po
             let mut cx = x;
             for k in library_keys(src) {
                 let on = k == key;
+                let start = cx;
                 cx = put(buf, cx, y, list_label(&k), right, if on { t.bold(t.fg) } else { t.dim() });
                 if let Some((c, st)) = count_of(app, &k) {
                     cx = put(buf, cx + 1, y, &c, right, st);
                 }
+                hit(app, span(start, cx, y), Hit::List(k));
                 cx += 4;
             }
         }
@@ -1136,6 +1179,9 @@ fn list(buf: &mut Buffer, app: &mut App, x: u16, head_y: u16, y: u16, w: u16, h:
     for (i, row) in page.rows.iter().enumerate().skip(page.offset).take(rows_h) {
         let yy = y + (i - page.offset) as u16;
         let hot = i == page.sel && row.selectable();
+        if row.selectable() {
+            app.hits.borrow_mut().push((span(x, right, yy), Hit::Row(i)));
+        }
         if hot {
             put(buf, x, yy, "▌", right, t.of(t.accent));
         }
@@ -1488,6 +1534,9 @@ fn settings_pane(buf: &mut Buffer, app: &mut App, x: u16, y: u16, w: u16, h: u16
             Line::Item(item) => {
                 let v = app.setting_view(*item);
                 let sel = *item == sel_item;
+                if let Some(n) = items.iter().position(|i| i == item) {
+                    hit(app, span(x, right, yy), Hit::Setting(n));
+                }
                 let hot = sel && focused;
                 if sel {
                     put(buf, x, yy, "▌", right, t.of(if focused { t.accent } else { t.chrome }));

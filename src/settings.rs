@@ -36,6 +36,7 @@ pub enum Item {
     Version,
     CheckUpdates,
     EvenVolume,
+    Mouse,
 }
 
 pub enum Line {
@@ -72,6 +73,7 @@ pub const LINES: &[Line] = &[
     Line::Header("HUM", None),
     Line::Item(Item::Version),
     Line::Item(Item::CheckUpdates),
+    Line::Item(Item::Mouse),
 ];
 
 pub fn items() -> Vec<Item> {
@@ -288,6 +290,10 @@ impl App {
                 let label = if self.cfg.lyrics_motion { "On" } else { "Off" };
                 View { choice: true, ..view("Lyrics glide", label.to_string(), Tone::Plain) }
             }
+            Item::Mouse => {
+                let label = if self.cfg.mouse { "On" } else { "Off" };
+                View { choice: true, ..view("Mouse", label.to_string(), Tone::Plain) }
+            }
             Item::Bars => {
                 let label = if self.cfg.bars { "On" } else { "Off" };
                 View { choice: true, ..view("Bars under the cover", label.to_string(), Tone::Plain) }
@@ -420,6 +426,7 @@ impl App {
             | Item::Bars
             | Item::CheckUpdates
             | Item::EvenVolume
+            | Item::Mouse
             | Item::Discord => self.cycle(item, 1),
             // Says what to run; hum doesn't replace itself.
             Item::Version => {
@@ -520,6 +527,11 @@ impl App {
                 self.persist(&["lyrics_motion"], self.cfg.lyrics_motion);
             }
             Item::Bars => self.toggle_bars(),
+            Item::Mouse => {
+                self.cfg.mouse = !self.cfg.mouse;
+                self.persist(&["mouse"], self.cfg.mouse);
+                crate::ui::mouse(self.cfg.mouse);
+            }
             Item::Discord if !crate::discord::CLIENT_ID.is_empty() => {
                 self.cfg.discord = !self.cfg.discord;
                 self.persist(&["discord"], self.cfg.discord);

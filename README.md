@@ -104,6 +104,9 @@ Also in hum:
 - YouTube Music songs louder than Spotify plays its own are turned down to match, so a queue of
   both stays at one volume.
 - Titles too long for their column scroll after a pause.
+- The mouse works too. A click on a tab, a list or a row goes there, and a second click on a row
+  plays or opens it. Clicking the progress bar seeks, the wheel scrolls lists and, over the
+  volume, turns it. Shift-drag still selects text (option-drag in iTerm2).
 - Settings turns each of these extras off.
 
 ## Install

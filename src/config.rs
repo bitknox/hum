@@ -30,6 +30,8 @@ pub struct Config {
     pub colors: std::collections::HashMap<String, toml::Value>,
     /// Action name to key, such as `next = "ctrl+n"`. See `keys::ACTIONS`.
     pub keys: std::collections::HashMap<String, String>,
+    /// Click and scroll. Holding shift (option on macOS) still selects text.
+    pub mouse: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -74,6 +76,7 @@ impl Default for Config {
             check_updates: true,
             colors: Default::default(),
             keys: Default::default(),
+            mouse: true,
         }
     }
 }
@@ -194,6 +197,7 @@ lyrics_motion = true              # lyrics glide to the next line instead of jum
 bars = true                       # bars under the cover that move with the sound (b)
 discord = true                    # show what's playing in your Discord status
 check_updates = true              # say in Settings when a newer hum is out
+mouse = true                      # click and scroll; shift-drag still selects text
 
 # [colors]                        # ANSI slot (0-255) or "#rrggbb" per role
 # accent = 4
