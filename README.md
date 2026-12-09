@@ -73,6 +73,8 @@ developers. There is no hum account and no server. Your sign-ins stay in files o
 
 Also in hum:
 
+- hum starts where it stopped: the same queue, and the song paused at the moment you left it.
+  `space` carries on.
 - Play all on a Spotify playlist or album hands the whole list to Spotify, so its own
   transitions apply and Spotify keeps playing related songs when the list ends. The Queue tab
   then shows what Spotify plays next.

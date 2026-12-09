@@ -466,6 +466,13 @@ pub struct App {
     pub help: bool,
     /// The song menu, while it is open.
     pub menu: Option<SongMenu>,
+    /// The song from last time, shown paused at this point while no player has it yet. Play
+    /// loads it and seeks there.
+    restored: Option<u64>,
+    /// Where to seek once the player says the song is playing.
+    seek_on_start: Option<u64>,
+    /// When the session was last saved, and what it held then.
+    saved: (Instant, u64),
     pub status: Option<Status>,
     /// Rows the list pane showed last frame, for paging keys.
     pub list_h: usize,
@@ -570,6 +577,9 @@ impl App {
             search: SearchState { query: String::new(), editing: false, seq: 0, results: HashMap::new(), pending: 0 },
             help: false,
             menu: None,
+            restored: None,
+            seek_on_start: None,
+            saved: (Instant::now(), 0),
             status: None,
             list_h: 10,
             picker,
@@ -620,6 +630,9 @@ impl App {
         self.media = Media::new(mtx);
 
         self.recent = crate::recent::load();
+        if let Some(s) = crate::session::load() {
+            self.restore(s);
+        }
         self.open_root(PageKey::Home);
         for src in [Source::YouTube, Source::Spotify] {
             if self.client(src).is_some() {
@@ -1526,7 +1539,47 @@ impl App {
         }
     }
 
+    /// Last time's queue, its song paused where it was.
+    pub(crate) fn restore(&mut self, s: crate::session::Session) {
+        let Some(t) = s.queue.current().cloned() else { return };
+        self.queue = s.queue;
+        self.now.source = Some(t.source);
+        self.now.state = PlayState::Paused;
+        self.set_pos(s.pos_ms);
+        self.restored = Some(s.pos_ms);
+        self.sync_queue_page();
+    }
+
+    /// Saves where you are, every 15 seconds at most and only when it changed, or now.
+    pub(crate) fn save_session(&mut self, now: bool) {
+        if cfg!(test) || (!now && self.saved.0.elapsed() < Duration::from_secs(15)) {
+            return;
+        }
+        // While Spotify runs a list, its song is what to come back to.
+        let single;
+        let queue = match &self.now.context_track {
+            Some(t) if self.now.context.is_some() => {
+                let mut q = Queue::new();
+                q.replace(vec![t.clone()], 0);
+                single = q;
+                &single
+            }
+            _ => &self.queue,
+        };
+        let pos = if self.now.state == PlayState::Idle { 0 } else { self.position() };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&(queue.tracks.len(), queue.current, queue.current().map(|t| &t.id), pos / 1000), &mut h);
+        let sig = std::hash::Hasher::finish(&h);
+        self.saved.0 = Instant::now();
+        if sig != self.saved.1 {
+            self.saved.1 = sig;
+            crate::session::save(queue, pos);
+        }
+    }
+
     fn play_current(&mut self) {
+        self.restored = None;
+        self.seek_on_start = None;
         self.leave_context();
         let Some(t) = self.queue.current().cloned() else {
             self.stop();
@@ -1579,6 +1632,7 @@ impl App {
     }
 
     pub(crate) fn stop(&mut self) {
+        self.restored = None;
         self.quiet_others(None);
         self.now.state = PlayState::Idle;
         self.now.source = None;
@@ -1617,6 +1671,11 @@ impl App {
 
     fn resume(&mut self) {
         if self.now.state != PlayState::Paused {
+            return;
+        }
+        if let Some(pos) = self.restored.take() {
+            self.play_current();
+            self.seek_on_start = Some(pos).filter(|p| *p > 0);
             return;
         }
         match self.now.source {
@@ -1665,6 +1724,12 @@ impl App {
             Some(d) => ms.min(d.saturating_sub(1000)),
             None => ms,
         };
+        if self.restored.is_some() {
+            // No player has the song yet: move where play will start.
+            self.restored = Some(ms);
+            self.set_pos(ms);
+            return;
+        }
         match self.now.source {
             Some(Source::YouTube) => self.mpv.as_ref().map(|m| m.seek(ms)),
             Some(Source::Spotify) => self.soloist.as_ref().map(|s| s.seek(ms)),
@@ -1723,18 +1788,23 @@ impl App {
                 self.now.state = PlayState::Loading;
             }
             PlayerEvent::Playing(s, pos) if mine(s, &self.now) => {
+                self.restored = None;
                 self.now.state = PlayState::Playing;
                 self.set_pos(pos);
                 self.fails_in_row = 0;
+                if let Some(at) = self.seek_on_start.take() {
+                    self.seek_to(at);
+                }
             }
             PlayerEvent::Paused(s, pos) if mine(s, &self.now) => {
-                if self.now.state != PlayState::Loading {
+                // A restored song isn't in the player yet, whatever the player says.
+                if self.now.state != PlayState::Loading && self.restored.is_none() {
                     self.now.state = PlayState::Paused;
                     self.set_pos(pos);
                 }
             }
             PlayerEvent::Position(s, pos) if mine(s, &self.now) => {
-                if self.now.state != PlayState::Loading {
+                if self.now.state != PlayState::Loading && self.restored.is_none() {
                     self.set_pos(pos);
                 }
             }
@@ -1770,6 +1840,7 @@ impl App {
                 }
             }
             PlayerEvent::SpotifyTrack(t) => {
+                self.restored = None;
                 if self.now.context.is_none() {
                     // Started from the Spotify app.
                     if self.now.source == Some(Source::YouTube)
@@ -1836,6 +1907,7 @@ impl App {
         if self.status.as_ref().is_some_and(|s| Instant::now() > s.until) {
             self.status = None;
         }
+        self.save_session(false);
         let track = self.current_track().cloned();
         let playing = self.now.state == PlayState::Playing;
         let pos = self.position();
@@ -2537,6 +2609,7 @@ pub async fn run(
             break;
         }
     }
+    app.save_session(true);
     if app.volume != app.cfg.volume {
         let _ = config::save(&["volume"], app.volume as i64);
     }

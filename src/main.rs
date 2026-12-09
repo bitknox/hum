@@ -10,6 +10,7 @@ mod platform;
 mod player;
 mod queue;
 mod recent;
+mod session;
 mod settings;
 mod setup;
 mod signin;

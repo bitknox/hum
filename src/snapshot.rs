@@ -807,6 +807,30 @@ mod tests {
     }
 
     #[test]
+    fn last_times_song_waits_paused_and_seeks_where_it_was() {
+        use crate::player::PlayerEvent;
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        let mut q = crate::queue::Queue::new();
+        q.replace(tracks(Some(Source::YouTube))[..5].to_vec(), 2);
+        app.restore(crate::session::Session { queue: q, pos_ms: 95_000 });
+        assert_eq!(app.now.state, PlayState::Paused);
+        assert_eq!(app.position(), 95_000);
+        // The player, empty, reports nothing useful; the place stays.
+        app.handle(crate::app::AppMsg::Player(PlayerEvent::Paused(Source::YouTube, 0)));
+        assert_eq!(app.position(), 95_000);
+        // , moves the place before anything plays.
+        press(&mut app, KeyCode::Char(','));
+        assert_eq!(app.position(), 90_000);
+        // Play loads the song, and once it plays it seeks there.
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.queue.current, Some(2));
+        app.handle(crate::app::AppMsg::Player(PlayerEvent::Playing(Source::YouTube, 0)));
+        assert!(app.position() >= 90_000);
+    }
+
+    #[test]
     fn a_radio_from_the_playing_song_queues_behind_it_without_a_restart() {
         let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let _g = _rt.enter();

@@ -4,7 +4,7 @@
 use crate::model::Track;
 use rand::seq::SliceRandom;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Repeat {
     Off,
     All,
@@ -21,12 +21,14 @@ impl Repeat {
     }
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Queue {
     pub tracks: Vec<Track>,
     pub current: Option<usize>,
     pub shuffle: bool,
     pub repeat: Repeat,
     /// The order before shuffling, so turning shuffle off restores it.
+    #[serde(default)]
     original: Vec<Track>,
 }
 
