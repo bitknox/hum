@@ -67,7 +67,7 @@ if (document.documentElement.classList.contains("motion")) {
   addEventListener("resize", kick);
 
   // Played once, from the start, when the whole of it is on screen (or it fills the screen).
-  document.querySelectorAll<HTMLElement>(".meter, .platforms-title").forEach((el) => {
+  document.querySelectorAll<HTMLElement>(".meter, .platforms-title, .desk--out").forEach((el) => {
     const go = () => {
       el.setAttribute("data-in", "");
       if (el.matches(".meter")) typeOut(el);

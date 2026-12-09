@@ -183,7 +183,7 @@ const mark =
           <div class="split">
             <div class="split__text">
               <h2 class="title">Skip from anywhere.</h2>
-              <p class="body">Another terminal, a script or a keyboard shortcut can play, pause and skip. Status bars can ask what's on. Media keys, Now Playing and Discord know too.</p>
+              <p class="body">Another terminal, a script or a keyboard shortcut can play, pause and skip. Status bars can ask what's on.</p>
             </div>
             <!-- A desktop: a status bar along the screen's top asks hum what's on (hum status --json), and
                  the terminal under it drives hum. Each command the terminal runs reaches the bar. -->
@@ -204,6 +204,30 @@ const mark =
 <span class="step" data-run="play"><span class="c">$</span> <span class="typed">hum play</span><span class="cursor cursor--typing"></span></span>
 <span class="prompt"><span class="c">$</span> <span class="cursor"></span></span></code></pre></div>
               </div>
+            </div>
+          </div>
+          <!-- What hum tells the rest of the computer, on the same desktop: a notification as each song
+               starts, and the system's media controls. Both follow the terminal above. -->
+          <div class="split split--flip">
+            <div class="desk desk--out" role="img" aria-label="A notification for Glory Box by Portishead, and the system's media controls showing it with its cover">
+              <div class="note" aria-hidden="true">
+                <span class="note__icon"><svg viewBox="0 0 96 32"><path d="M0 16C6 16 10 30 22 27C32 24 36 6 48 8C56 9 60 21 68 20C74 19 78 13 84 14C88 15 92 16 96 16" /></svg></span>
+                <span class="note__text"><b class="note__song">Glory Box</b><span>Portishead</span></span>
+              </div>
+              <div class="media" data-state="playing" aria-hidden="true">
+                <Image class="media__cover" src={dummy} widths={[72, 144]} sizes="72px" alt="" />
+                <span class="media__text"><b class="media__song">Glory Box</b><span>Portishead</span></span>
+                <span class="media__keys">
+                  <svg viewBox="0 0 16 16"><path d="M3 3h1.5v10H3zM13 3v10L5.5 8z" /></svg>
+                  <svg viewBox="0 0 16 16"><path class="media__play" d="M4 2.5v11L13 8z" /><path class="media__pause" d="M3.5 2.5h3v11h-3zM9.5 2.5h3v11h-3z" /></svg>
+                  <svg viewBox="0 0 16 16"><path d="M13 3h-1.5v10H13zM3 3v10L10.5 8z" /></svg>
+                </span>
+                <span class="media__line"><i></i></span>
+              </div>
+            </div>
+            <div class="split__text">
+              <h3 class="title">Word gets around.</h3>
+              <p class="body">Media keys work, and the song shows in Now Playing with its cover. Discord shows it as your status, and ListenBrainz gets every listen.</p>
             </div>
           </div>
           <p class="small">Sign in from Settings in hum, or with <code>hum login</code>. Spotify needs Premium, and <code>hum doctor</code> says what's missing.</p>
@@ -252,11 +276,34 @@ const mark =
           setInterval(() => {
             if (bar.dataset.state === "playing") at.textContent = time(++t);
           }, 1000);
+          // The media controls below show the same song, and the notification comes with the next one.
+          const out = document.querySelector<HTMLElement>(".desk--out")!;
+          const media = out.querySelector<HTMLElement>(".media")!;
+          const mediaSong = media.querySelector(".media__song")!;
+          const note = out.querySelector<HTMLElement>(".note")!;
+          const noteSong = note.querySelector(".note__song")!;
+          noteSong.textContent = "Biscuit";
+          let length = 301;
+          const line = () => media.style.setProperty("--played", String(Math.min(1, t / length)));
+          mediaSong.textContent = "Biscuit";
+          line();
+          setInterval(line, 1000);
           meter.addEventListener("run", (e) => {
             const cmd = (e as CustomEvent<string>).detail;
-            if (cmd === "next") (song.textContent = "Glory Box"), (t = 0), (at.textContent = time(t));
+            if (cmd === "next") {
+              song.textContent = mediaSong.textContent = "Glory Box";
+              (t = 0), (length = 308), (at.textContent = time(t)), line();
+              // A new notification takes the old one's place; it moves only where it can be seen.
+              const swap = () => (noteSong.textContent = "Glory Box");
+              if (!out.hasAttribute("data-in")) swap();
+              else
+                note.animate([{ opacity: 0, transform: "translateY(-12px)" }], { duration: 200, easing: "ease-in" }).finished.then(() => {
+                  swap();
+                  note.animate([{ opacity: 0, transform: "translateY(-12px)" }, { opacity: 1, transform: "none" }], { duration: 450, easing: "cubic-bezier(0.3, 0, 0.2, 1)" });
+                });
+            }
             if (cmd === "pause") meter.querySelector(".at")!.textContent = time(t);
-            bar.dataset.state = cmd === "pause" ? "paused" : "playing";
+            bar.dataset.state = media.dataset.state = cmd === "pause" ? "paused" : "playing";
           });
         }
       }

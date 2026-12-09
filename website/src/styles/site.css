@@ -271,6 +271,27 @@ body { margin: 0; background: var(--ground); }
 .desk__song { overflow: hidden; text-overflow: ellipsis; color: #e8ebf3; }
 .desk__hum[data-state="paused"] .desk__song { color: #a3acc2; }
 .desk__win .hum-command { border: 0; border-radius: 0; background: none; }
+.cli > .split--flip { margin-top: var(--space-12); }
+/* The same desktop, now with what hum tells it: a notification in the corner, the media controls. */
+.desk--out { display: grid; align-content: space-between; gap: var(--space-8); min-height: 300px; padding: var(--space-6); font-family: var(--font-sans); }
+.note, .media { border-radius: 14px; background: rgba(13, 18, 26, 0.88); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.1), var(--shadow-window); }
+.note { justify-self: end; display: flex; align-items: center; gap: var(--space-3); width: min(300px, 100%); box-sizing: border-box; padding: var(--space-3); }
+.note__icon { display: grid; place-items: center; flex: none; width: 38px; height: 38px; border-radius: 9px; background: #0d121a; box-shadow: inset 0 0 0 1px #262e3e; }
+.note__icon svg { width: 24px; height: 8px; overflow: visible; fill: none; stroke: #82a2ec; stroke-width: 2; stroke-linecap: round; }
+.note__icon path, .desk__wave path { vector-effect: non-scaling-stroke; }
+.note__text, .media__text { display: grid; gap: 2px; min-width: 0; font-size: 14px; line-height: 18px; color: #a3acc2; }
+.note__text b, .media__text b { font-weight: 600; color: #e8ebf3; }
+.media {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-2) var(--space-4);
+  width: min(380px, 100%); box-sizing: border-box; padding: var(--space-4);
+}
+.media__cover { width: 72px; height: 72px; border-radius: 8px; object-fit: cover; grid-row: span 2; }
+.media__keys { display: flex; gap: var(--space-3); }
+.media__keys svg { width: 16px; height: 16px; fill: #e8ebf3; }
+.media[data-state="playing"] .media__play, .media[data-state="paused"] .media__pause { display: none; }
+.media__line { grid-column: 2 / -1; height: 3px; border-radius: 2px; background: #262e3e; overflow: hidden; }
+.media__line i { display: block; height: 100%; width: calc(var(--played, 0.02) * 100%); background: #82a2ec; transition: width 1s linear; }
+
 
 .footer { display: grid; gap: var(--space-8); padding-block: var(--space-24) var(--space-12); }
 .footer .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-6); }
@@ -382,6 +403,8 @@ body { margin: 0; background: var(--ground); }
   .cli { gap: var(--space-8); padding-top: var(--space-16); }
   .cli .split { grid-template-columns: minmax(0, 1fr); }
   .desk { padding: 0 var(--space-3) var(--space-3); }
+  .desk--out { min-height: 0; padding: var(--space-3); gap: var(--space-6); }
+  .cli > .split--flip { margin-top: 0; }
   .desk__bar { gap: var(--space-4); margin: 0 calc(-1 * var(--space-3)) var(--space-3); padding: 0 var(--space-3); font-size: 12px; }
 }
 
