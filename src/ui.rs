@@ -1274,7 +1274,8 @@ fn help(buf: &mut Buffer, r: Rect, t: &Theme) {
         ("/", Some("search")),
         ("ctrl f", Some("find in this list")),
         ("a", Some("add to queue")),
-        ("d", Some("remove from queue")),
+        ("d", Some("remove (twice for liked, lists)")),
+        ("J  K", Some("move down / up the queue")),
         ("m", Some("artist, radio, playlist")),
         ("R", Some("reload")),
     ];

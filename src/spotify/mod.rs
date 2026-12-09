@@ -229,6 +229,32 @@ impl Spotify {
         Ok(true)
     }
 
+    /// Takes the `nth` (from 0) appearance of a song out of a playlist.
+    pub async fn remove_from_playlist(&self, id: &str, uri: &str, nth: usize) -> Result<()> {
+        let (revision, items) = self.playlist_items(id).await?;
+        let at = items
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| *u == uri)
+            .nth(nth)
+            .map(|(i, _)| i)
+            .context("the song isn't in the playlist any more")?;
+        let rem = Op {
+            kind: Some(EnumOrUnknown::new(op::Kind::REM)),
+            rem: protobuf::MessageField::some(Rem {
+                from_index: Some(at as i32),
+                length: Some(1),
+                items: vec![Item { uri: Some(uri.to_string()), ..Default::default() }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let list = librespot_core::SpotifyId::from_base62(id).map_err(err)?;
+        let changes = self.changes(revision, vec![rem]);
+        self.s().await?.spclient().post_playlist_changes(&list, &changes).await.map_err(err)?;
+        Ok(())
+    }
+
     /// A new playlist holding the song, at the top of the account's playlists.
     pub async fn new_playlist(&self, name: &str, uri: &str) -> Result<Collection> {
         let s = self.s().await?;

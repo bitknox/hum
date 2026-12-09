@@ -68,6 +68,22 @@ impl Queue {
         Some(t)
     }
 
+    /// Moves a song one place up (`up`) or down, keeping the song playing where it is in the
+    /// order. Where it went, or None at an end.
+    pub fn shift(&mut self, i: usize, up: bool) -> Option<usize> {
+        let j = if up { i.checked_sub(1)? } else { i + 1 };
+        if i >= self.tracks.len() || j >= self.tracks.len() {
+            return None;
+        }
+        self.tracks.swap(i, j);
+        self.current = match self.current {
+            Some(c) if c == i => Some(j),
+            Some(c) if c == j => Some(i),
+            other => other,
+        };
+        Some(j)
+    }
+
     pub fn current(&self) -> Option<&Track> {
         self.current.and_then(|i| self.tracks.get(i))
     }
@@ -196,6 +212,19 @@ mod tests {
         q.repeat = Repeat::One;
         assert_eq!(q.advance(true).unwrap().id, "a");
         assert_eq!(q.advance(false).unwrap().id, "b");
+    }
+
+    #[test]
+    fn shifting_a_song_keeps_the_playing_one_playing() {
+        let mut q = Queue::new();
+        q.replace((0..4).map(|i| t(&i.to_string())).collect(), 1);
+        assert_eq!(q.shift(1, false), Some(2));
+        assert_eq!(q.current().unwrap().id, "1", "the playing song moved with it");
+        assert_eq!(q.shift(3, true), Some(2));
+        assert_eq!(q.current, Some(3), "and moved again when another took its place");
+        assert_eq!(q.shift(0, true), None);
+        assert_eq!(q.shift(3, false), None);
+        assert_eq!(q.tracks.iter().map(|t| t.id.as_str()).collect::<String>(), "0231");
     }
 
     #[test]

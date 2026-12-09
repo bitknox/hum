@@ -753,6 +753,39 @@ mod tests {
     }
 
     #[test]
+    fn d_takes_a_second_press_outside_the_queue_and_the_row_goes_once_done() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        for _ in 0..10 {
+            if *app.current_key() == PageKey::Liked(Source::YouTube) {
+                break;
+            }
+            press(&mut app, KeyCode::Tab);
+        }
+        let said = |app: &App| app.status.as_ref().map(|s| s.text.clone()).unwrap_or_default();
+        let first = |app: &App| match app.page().and_then(|p| p.selected()) {
+            Some(Row::Track(t)) => (t.id.clone(), t.title.clone()),
+            _ => Default::default(),
+        };
+        let rows = app.page().unwrap().rows.len();
+        let (id, title) = first(&app);
+        press(&mut app, KeyCode::Char('d'));
+        assert_eq!(said(&app), format!("Press d again to unlike {title}."));
+        assert_eq!(app.page().unwrap().rows.len(), rows, "nothing changes on the first press");
+        // The service said yes: the row goes.
+        app.handle(crate::app::AppMsg::Removed(
+            PageKey::Liked(Source::YouTube),
+            0,
+            id.clone(),
+            Ok(format!("Unliked {title}")),
+        ));
+        assert_eq!(app.page().unwrap().rows.len(), rows - 1);
+        assert_ne!(first(&app).0, id);
+        assert_eq!(said(&app), format!("Unliked {title}"));
+    }
+
+    #[test]
     fn the_chosen_tab_is_underlined() {
         let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let _g = _rt.enter();

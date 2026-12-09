@@ -235,6 +235,40 @@ impl YouTube {
         }
     }
 
+    /// Takes the `nth` (from 0) appearance of a song out of a playlist.
+    pub async fn remove_from_playlist(&self, list_id: &str, video_id: &str, nth: usize) -> Result<()> {
+        err_if_signed_out(self)?;
+        let plain = list_id.strip_prefix("VL").unwrap_or(list_id);
+        // A song is taken out by its place in the playlist, which only the playlist's page has.
+        let pages = self.browse_all(&format!("VL{plain}"), 100).await?;
+        let mut items = Vec::new();
+        for p in &pages {
+            walk(p, "playlistItemData", &mut items);
+        }
+        let set = items
+            .iter()
+            .filter(|d| d["videoId"] == video_id)
+            .nth(nth)
+            .and_then(|d| d["playlistSetVideoId"].as_str())
+            .context("the song isn't in the playlist any more")?;
+        let body = json!({
+            "playlistId": plain,
+            "actions": [{ "action": "ACTION_REMOVE_VIDEO", "setVideoId": set, "removedVideoId": video_id }],
+        });
+        let v = self.post("browse/edit_playlist", body, &[]).await?;
+        match v.get("status").and_then(Value::as_str) {
+            Some("STATUS_SUCCEEDED") => Ok(()),
+            _ => bail!("YouTube Music didn't take the song out"),
+        }
+    }
+
+    pub async fn delete_playlist(&self, list_id: &str) -> Result<()> {
+        err_if_signed_out(self)?;
+        let plain = list_id.strip_prefix("VL").unwrap_or(list_id);
+        self.post("playlist/delete", json!({ "playlistId": plain }), &[]).await?;
+        Ok(())
+    }
+
     /// A new private playlist holding the song.
     pub async fn new_playlist(&self, name: &str, video_id: &str) -> Result<Collection> {
         err_if_signed_out(self)?;

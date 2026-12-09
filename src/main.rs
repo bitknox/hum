@@ -139,7 +139,8 @@ fn main() {
         }),
         ["__playlist_test", "spotify"] => block(async {
             // Writes: makes "hum test" with a liked song, adds a second, tries the first again,
-            // reads it back, then takes it out of the account's playlists. Prints titles only.
+            // reads it back, takes the first out, then takes the playlist out of the account's
+            // playlists. Prints titles only.
             let sp = spotify::Spotify::connect().await?;
             let liked = sp.liked_songs().await?;
             let (a, b) = (&liked[0], &liked[1]);
@@ -152,6 +153,9 @@ fn main() {
             println!("add first again: {}", sp.add_to_playlist(&list.id, &a.id).await?);
             let songs = sp.collection_tracks(&list).await?;
             println!("reads back: {:?}", songs.iter().map(|t| t.title.as_str()).collect::<Vec<_>>());
+            sp.remove_from_playlist(&list.id, &a.id, 0).await?;
+            let songs = sp.collection_tracks(&list).await?;
+            println!("after taking the first out: {:?}", songs.iter().map(|t| t.title.as_str()).collect::<Vec<_>>());
             sp.drop_playlist(&list.id).await?;
             let after = sp.playlists().await?;
             println!("still listed after removing: {}", after.iter().any(|c| c.id == list.id));

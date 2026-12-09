@@ -240,6 +240,9 @@ pub enum AppMsg {
     },
     Search(u64, Source, Result<(Vec<Track>, Vec<Collection>), String>),
     Enqueue(String, Result<Vec<Track>, String>),
+    /// A song or playlist taken out of a list on its service: the list, the row it was, the id,
+    /// and what to say.
+    Removed(PageKey, usize, String, Result<String, String>),
     Art(String, Result<image::DynamicImage, String>),
     Job(Job, Result<String, String>),
     SpotifyName(String),
@@ -338,6 +341,19 @@ impl Client {
         match self {
             Client::Yt(c) => c.add_to_playlist(list, id).await.map(|()| true),
             Client::Sp(c) => c.add_to_playlist(list, id).await,
+        }
+    }
+    async fn remove_from_playlist(&self, list: &str, id: &str, nth: usize) -> Result<()> {
+        match self {
+            Client::Yt(c) => c.remove_from_playlist(list, id, nth).await,
+            Client::Sp(c) => c.remove_from_playlist(list, id, nth).await,
+        }
+    }
+    /// On Spotify, as in its apps, this takes the playlist out of the account's playlists.
+    async fn delete_playlist(&self, list: &str) -> Result<()> {
+        match self {
+            Client::Yt(c) => c.delete_playlist(list).await,
+            Client::Sp(c) => c.drop_playlist(list).await,
         }
     }
     async fn new_playlist(&self, name: &str, id: &str) -> Result<Collection> {
@@ -489,6 +505,8 @@ pub struct App {
     /// The song menu, while it is open.
     pub menu: Option<SongMenu>,
     pub find: Option<Find>,
+    /// The row `d` was pressed on once, and when: a second press takes it out.
+    removing: Option<(PageKey, usize, Instant)>,
     /// The song from last time, shown paused at this point while no player has it yet. Play
     /// loads it and seeks there.
     restored: Option<u64>,
@@ -603,6 +621,7 @@ impl App {
             help: false,
             menu: None,
             find: None,
+            removing: None,
             restored: None,
             seek_on_start: None,
             saved: (Instant::now(), 0),
@@ -2100,6 +2119,26 @@ impl App {
                 Err(e) => self.say(Kind::Error, e),
             },
             AppMsg::Search(seq, src, r) => self.on_search(seq, src, r),
+            AppMsg::Removed(key, at, id, r) => match r {
+                Ok(said) => {
+                    let id_of = |r: &Row| match r {
+                        Row::Track(t) => Some(t.id.clone()),
+                        Row::Collection(c) => Some(c.id.clone()),
+                        _ => None,
+                    };
+                    if let Some(p) = self.pages.get_mut(&key) {
+                        let i = Some(at)
+                            .filter(|&i| p.rows.get(i).and_then(id_of).as_deref() == Some(id.as_str()))
+                            .or_else(|| p.rows.iter().position(|r| id_of(r).as_deref() == Some(id.as_str())));
+                        if let Some(i) = i {
+                            p.rows.remove(i);
+                            p.sel = p.sel.min(p.rows.len().saturating_sub(1));
+                        }
+                    }
+                    self.say(Kind::Ok, said);
+                }
+                Err(e) => self.say(Kind::Error, e),
+            },
             AppMsg::Enqueue(title, r) => match r {
                 Ok(tracks) if !tracks.is_empty() => {
                     let n = tracks.len();
@@ -2307,7 +2346,10 @@ impl App {
         if self.current_key() == &PageKey::Settings && self.settings_key(k) {
             return;
         }
+        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         match k.code {
+            KeyCode::Up if shift && is_queue => self.shift_selected(true),
+            KeyCode::Down if shift && is_queue => self.shift_selected(false),
             KeyCode::Char('j') | KeyCode::Down => self.with_page(|p| p.move_sel(1)),
             KeyCode::Char('k') | KeyCode::Up => {
                 let at_top = self.page().is_none_or(|p| p.sel <= p.first_selectable());
@@ -2335,6 +2377,9 @@ impl App {
             KeyCode::Esc | KeyCode::Backspace => self.back(),
             KeyCode::Char('a') => self.add_selected(),
             KeyCode::Char('d') | KeyCode::Delete if is_queue => self.remove_selected(),
+            KeyCode::Char('d') | KeyCode::Delete => self.remove_from_list(),
+            KeyCode::Char('K') if is_queue => self.shift_selected(true),
+            KeyCode::Char('J') if is_queue => self.shift_selected(false),
             _ => {}
         }
     }
@@ -2543,6 +2588,90 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    fn shift_selected(&mut self, up: bool) {
+        if self.now.context.is_some() {
+            self.say(Kind::Info, "Spotify is running this list, so its order can't change here.");
+            return;
+        }
+        let Some(sel) = self.pages.get(&PageKey::Queue).map(|p| p.sel) else { return };
+        if let Some(to) = self.queue.shift(sel, up) {
+            self.sync_queue_page();
+            self.with_page(|p| p.sel = to);
+        }
+    }
+
+    /// `d` outside the queue: unlike a liked song, take a song out of your own playlist, or
+    /// delete your own playlist. Each changes the account, so it takes a second press.
+    fn remove_from_list(&mut self) {
+        let key = self.current_key().clone();
+        let Some(page) = self.pages.get(&key) else { return };
+        let sel = page.sel;
+        let Some(row) = page.selected().cloned() else { return };
+        let list = page.collection.clone().filter(|c| c.mine && c.kind == CollectionKind::Playlist);
+        enum Takes {
+            Unlike(Track),
+            OutOf(Collection, Track, usize),
+            Delete(Collection),
+        }
+        let what = match (&key, row) {
+            (PageKey::Liked(_), Row::Track(t)) => Takes::Unlike(t),
+            (PageKey::Playlists(_), Row::Collection(c)) if c.mine && c.kind == CollectionKind::Playlist => {
+                Takes::Delete(c)
+            }
+            (_, Row::Track(t)) if list.is_some() => {
+                // Which appearance of the song this is, for a playlist that holds it twice.
+                let nth = page.rows[..sel].iter().filter(|r| matches!(r, Row::Track(o) if o.id == t.id)).count();
+                Takes::OutOf(list.unwrap(), t, nth)
+            }
+            _ => {
+                self.say(Kind::Info, "d takes songs out of the queue, your liked songs and your own playlists.");
+                return;
+            }
+        };
+        let again = self.removing.take().is_some_and(|(k, s, at)| k == key && s == sel && at.elapsed().as_secs() < 5);
+        if !again {
+            self.removing = Some((key, sel, Instant::now()));
+            let ask = match &what {
+                Takes::Unlike(t) => format!("Press d again to unlike {}.", t.title),
+                Takes::OutOf(c, t, _) => format!("Press d again to take {} out of {}.", t.title, c.title),
+                Takes::Delete(c) if c.source == Source::Spotify => {
+                    format!("Press d again to delete {} from your Spotify library.", c.title)
+                }
+                Takes::Delete(c) => format!("Press d again to delete {} from YouTube Music.", c.title),
+            };
+            self.say(Kind::Warn, ask);
+            return;
+        }
+        let src = match &what {
+            Takes::Unlike(t) | Takes::OutOf(_, t, _) => t.source,
+            Takes::Delete(c) => c.source,
+        };
+        let Some(client) = self.client(src) else { return };
+        let tx = self.tx.clone();
+        if let Takes::Unlike(t) = &what
+            && self.liked.as_ref().is_some_and(|(id, _)| *id == t.id)
+        {
+            self.liked = Some((t.id.clone(), Some(false)));
+        }
+        tokio::spawn(async move {
+            let (id, r) = match what {
+                Takes::Unlike(t) => {
+                    let r = client.set_liked(&t.id, false).await.map(|()| format!("Unliked {}", t.title));
+                    (t.id, r)
+                }
+                Takes::OutOf(c, t, nth) => {
+                    let r = client.remove_from_playlist(&c.id, &t.id, nth).await;
+                    (t.id, r.map(|()| format!("Took {} out of {}", t.title, c.title)))
+                }
+                Takes::Delete(c) => {
+                    let r = client.delete_playlist(&c.id).await.map(|()| format!("Deleted {}", c.title));
+                    (c.id, r)
+                }
+            };
+            let _ = tx.send(AppMsg::Removed(key, sel, id, r.map_err(|e| first_line(&e))));
+        });
     }
 
     fn remove_selected(&mut self) {

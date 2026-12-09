@@ -184,10 +184,15 @@ never updates itself. `check_updates = false` in the config stops the asking.
 | `r` | repeat | `esc` | back |
 | `v` | now playing | `/` | search |
 | `f` | like the song (again to unlike) | `a` | add to queue |
-| `b` | bars on and off | `d` | remove from queue |
+| `b` | bars on and off | `d` | remove (press twice outside the queue) |
+| | | `J` `K` | move a song down, up the queue |
 | `l` | lyrics on and off (in now playing) | `m` | a song's artist, album, radio, playlists |
 | `q` | quit | `R` | reload |
 | `?` | all keys | `ctrl f` | find in the list |
+
+Outside the queue, `d` unlikes a liked song, takes a song out of your own playlist, or deletes
+your own playlist. Each changes your account, so it asks for a second press. On Spotify, deleting
+takes the playlist out of your library, as Spotify's apps do.
 
 `←` and `→` only ever move between places: the tabs, and the lists inside the YouTube Music
 and Spotify tabs. Nothing else takes them over.
