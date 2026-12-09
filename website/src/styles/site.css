@@ -361,45 +361,39 @@ body { margin: 0; background: var(--ground); }
   .signin { padding-top: var(--space-16); }
 }
 
-/* ---- Scroll motion. ----
-   These follow the scroll position: each plays from when its element is fully on screen until it
-   reaches the middle, where the eye is, so scrolling back plays it backwards. Browsers without
-   scroll timelines skip them and show the finished state. */
-@supports (animation-timeline: view()) {
-  /* The panel opens out to its edges as it comes up: narrower and rounder at first. */
-  .band--deep::before, .band--deep::after { animation: open-out linear both; animation-timeline: --panel; animation-range: entry 0% entry 70%; }
-  .band--deep { view-timeline: --panel block; }
-  @keyframes open-out { from { clip-path: inset(0 clamp(16px, 6vw, 96px) round 64px); } }
+/* ---- Motion as the page moves. ----
+   src/scripts/motion.ts runs it, and the head marks the page .motion unless reduced motion is on.
+   Without either, everything shows finished.
+   Things about place follow the scroll, gliding to where the page is, and play back when scrolled
+   back: the panel opening out, Made For You sliding in, the wave lines playing along.
+   Things that happen play once by themselves, when fully on screen: the command typing out, the
+   platforms coming in, a wave ringing out when its line has played to the end. */
+@keyframes open-out { from { clip-path: inset(0 clamp(16px, 6vw, 96px) round 64px); } }
+@keyframes pull-in { from { transform: translateX(22%); } }
+@keyframes line-in { from { opacity: 0; transform: translateX(-48px); } }
 
-  .split--bleed .bleed img { animation: pull-in linear both; animation-timeline: view(); animation-range: entry 0% cover 50%; }
-  @keyframes pull-in { from { transform: translateX(22%); } }
+/* Scrubbed: paused, and the script sets how far along each one is. */
+.motion .band--deep::before, .motion .band--deep::after { animation: open-out 1s linear both paused; }
+.motion .split--bleed .bleed img { animation: pull-in 1s linear both paused; }
+.motion .divider .hum-wave__played { animation: fill 1s linear both paused; }
+/* The ripple draws out once its line reaches the end, and pulls back into the line before the line
+   goes back, so it never hangs past a line that's shorter. */
+.motion .divider path { stroke-dashoffset: 140; transition: stroke-dashoffset 0.18s ease-in; }
+.motion .divider[data-rung] path { stroke-dashoffset: 0; transition: stroke-dashoffset 0.6s ease-out; }
 
-  .meter { view-timeline: --meter block; }
-  .meter .typed { display: inline-block; vertical-align: bottom; overflow: hidden; white-space: pre; width: 38ch; animation: type steps(38, end) both; animation-timeline: --meter; animation-range: entry 100% cover 48%; }
-  @keyframes type { from { width: 0; } }
-  .meter .out, .meter .prompt { animation: show linear both; animation-timeline: --meter; animation-range: cover 48% cover 54%; }
-  /* While the command types, the cursor follows it; when the output shows, it moves down to the
-     new prompt. */
-  .meter .cursor--typing { display: inline-block; animation: blink 1.06s step-end infinite, gone linear both; animation-timeline: auto, --meter; animation-range: normal, cover 47% cover 48%; }
-  @keyframes gone { to { visibility: hidden; } }
-  @keyframes show { from { opacity: 0; } }
+/* The command types out a key at a time (the script sets --n), then its output shows at once and
+   the cursor moves down to the new prompt. The cursor blinks while it waits and holds still while
+   keys come in, as a terminal's does. */
+.meter .typed { display: inline-block; vertical-align: bottom; overflow: hidden; white-space: pre; width: 38ch; }
+.motion .meter:not([data-done]) .typed { width: calc(var(--n, 0) * 1ch); }
+.motion .meter:not([data-done]) :is(.out, .prompt) { opacity: 0; }
+.motion .meter:not([data-done]) .cursor--typing { display: inline-block; }
+.motion .meter[data-in]:not([data-done]) .cursor--typing { animation: none; }
 
-  .platforms-title { view-timeline: --title block; }
-  .platforms-title .ln { animation: line-in linear both; animation-timeline: --title; }
-  .platforms-title .ln:nth-child(1) { animation-range: entry 100% cover 36%; }
-  .platforms-title .ln:nth-child(2) { animation-range: cover 22% cover 44%; }
-  .platforms-title .ln:nth-child(3) { animation-range: cover 30% cover 52%; }
-  @keyframes line-in { from { opacity: 0; transform: translateX(-48px); } }
-
-  .divider { view-timeline: --div block; }
-  .divider .hum-wave__played { animation: fill linear both; animation-timeline: --div; animation-range: entry 100% cover 46%; }
-  .divider path { animation: ring linear both; animation-timeline: --div; animation-range: cover 44% cover 54%; }
-  /* The last line is too near the end of the page to reach the middle, so it plays out as the
-     footer comes up and finishes at the very bottom. */
-  .footer { view-timeline: --foot block; }
-  .footer .divider .hum-wave__played { animation-timeline: --foot; animation-range: entry 0% entry 85%; }
-  .footer .divider path { animation-timeline: --foot; animation-range: entry 80% entry 100%; }
-}
+.motion .platforms-title:not([data-in]) .ln { opacity: 0; }
+.motion .platforms-title[data-in] .ln { animation: line-in 0.7s var(--ease-settle) both; }
+.motion .platforms-title[data-in] .ln:nth-child(2) { animation-delay: 0.14s; }
+.motion .platforms-title[data-in] .ln:nth-child(3) { animation-delay: 0.28s; }
 @media (prefers-reduced-motion: reduce) {
   .page *, .page *::before, .page *::after { animation: none !important; transition: none !important; }
   .meter .cursor--typing { display: none; }

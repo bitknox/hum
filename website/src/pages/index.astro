@@ -43,6 +43,7 @@ const mark =
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <script is:inline>matchMedia("(prefers-reduced-motion: reduce)").matches || document.documentElement.classList.add("motion");</script>
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>{title}</title>
     <meta name="description" content={description} />
@@ -208,6 +209,8 @@ hum</code></pre><CopyButton /></div>
     </div>
 
     <script>
+      import "../scripts/motion";
+
       // Platform tabs: the visitor's own system first, arrow keys between tabs, and one underline
       // that glides to the chosen tab and takes its width.
       const list = document.querySelector<HTMLElement>(".platforms")!;
