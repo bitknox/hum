@@ -254,21 +254,23 @@ body { margin: 0; background: var(--ground); }
 
 .cli { display: grid; gap: var(--space-12); padding-top: var(--space-24); }
 .cli .split { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); }
-/* The status bar: a strip along a screen's top edge, hum's part of it on the right. */
-.bar {
-  display: flex; align-items: center; gap: var(--space-6); height: 44px; padding: 0 var(--space-4);
-  border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--surface);
-  font: 450 14px/1 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--ink-dim); white-space: nowrap;
+/* A desktop in the navy of the panels above: a status bar along its top, the terminal a window on it.
+   Dark in both themes, as the windows are. */
+.desk { --ink: #e8ebf3; --ink-dim: #a3acc2; --accent: #82a2ec; overflow: hidden; border-radius: var(--radius-window); background: var(--deep); padding: 0 var(--space-8) var(--space-8); }
+.desk__bar {
+  display: flex; align-items: center; justify-content: flex-end; gap: var(--space-6); height: 34px;
+  margin: 0 calc(-1 * var(--space-8)) var(--space-8); padding: 0 var(--space-4);
+  background: rgba(13, 18, 26, 0.5); color: #a3acc2; white-space: nowrap;
+  font: 450 13px/1 var(--font-mono); font-variant-numeric: tabular-nums; font-variant-ligatures: none;
 }
-.bar__spaces { display: flex; gap: var(--space-1); }
-.bar__spaces i { display: grid; place-items: center; width: 26px; height: 26px; border-radius: var(--radius-key); font-style: normal; }
-.bar__spaces i[data-on] { background: var(--select); color: var(--ink); box-shadow: inset 0 -2px 0 var(--accent); }
-.bar__hum { display: flex; align-items: center; gap: var(--space-3); min-width: 0; margin-left: auto; }
-.bar__icon { flex: none; width: 12px; height: 12px; fill: var(--accent); }
-.bar__hum[data-state="playing"] .bar__pause, .bar__hum[data-state="paused"] .bar__play { display: none; }
-.bar__song { overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
-.bar__hum[data-state="paused"] .bar__song { color: var(--ink-dim); }
-.bar__clock { padding-left: var(--space-6); border-left: 1px solid var(--line); }
+.desk__hum { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.desk__wave { flex: none; width: 24px; height: 8px; margin-right: var(--space-1); overflow: visible; fill: none; stroke: #82a2ec; stroke-width: 2; stroke-linecap: round; vector-effect: non-scaling-stroke; transition: transform 0.3s var(--ease-glide, ease); }
+/* Paused, the wave goes flat, as the wordmark's would. */
+.desk__hum[data-state="paused"] .desk__wave { transform: scaleY(0.08); }
+.desk__wave path { vector-effect: non-scaling-stroke; }
+.desk__song { overflow: hidden; text-overflow: ellipsis; color: #e8ebf3; }
+.desk__hum[data-state="paused"] .desk__song { color: #a3acc2; }
+.desk__win .hum-command { border: 0; border-radius: 0; background: none; }
 
 .footer { display: grid; gap: var(--space-8); padding-block: var(--space-24) var(--space-12); }
 .footer .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-6); }
@@ -379,10 +381,8 @@ body { margin: 0; background: var(--ground); }
   .np[data-bars="off"] .np__cover { width: calc(11 * var(--row)); height: calc(11 * var(--row)); }
   .cli { gap: var(--space-8); padding-top: var(--space-16); }
   .cli .split { grid-template-columns: minmax(0, 1fr); }
-  .bar { gap: var(--space-4); font-size: 13px; }
-  .bar__spaces { display: none; }
-  .bar__hum { margin-left: 0; }
-  .bar__clock { margin-left: auto; padding-left: var(--space-4); }
+  .desk { padding: 0 var(--space-3) var(--space-3); }
+  .desk__bar { gap: var(--space-4); margin: 0 calc(-1 * var(--space-3)) var(--space-3); padding: 0 var(--space-3); font-size: 12px; }
 }
 
 /* ---- Motion as the page moves. ----
