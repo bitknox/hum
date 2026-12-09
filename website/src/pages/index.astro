@@ -10,6 +10,11 @@ import hero from "../../../docs/assets/readme/hero.webp";
 import nowPlaying from "../../../docs/assets/readme/now-playing.webp";
 import madeForYou from "../../../docs/assets/readme/made-for-you.webp";
 import narrow from "../../../docs/assets/readme/narrow.webp";
+import dummy from "../assets/dummy.jpg";
+// Timed lyrics for the now playing window, burned into the page at build time. The file isn't
+// in the repo; without it the window says there are none, as hum does.
+const lrcFile = import.meta.glob<string>("../data/lyrics.lrc", { query: "?raw", import: "default", eager: true });
+const lrc = Object.values(lrcFile)[0] ?? "";
 import cargo from "../../../Cargo.toml?raw";
 
 const version = cargo.match(/^version = "(.+)"/m)![1];
@@ -117,7 +122,7 @@ const mark =
         </div>
       </section>
 
-      <section class="wrap band--plain">
+      <section class="wrap band--plain leave">
         <div class="split">
           <div class="split__text">
             <h2 class="title">Leave it open all day.</h2>
@@ -128,6 +133,22 @@ const mark =
  32432   0.5 hum</span>
 <span class="prompt"><span class="c">$</span> <span class="cursor"></span></span></code></pre></div>
         </div>
+        <figure class="leave__window">
+          <div class="win" role="img" aria-label="hum's now playing: Glory Box by Portishead, its lyrics beside the cover with the sung line in bold, and bars under the cover moving with the sound">
+            <div class="win__bar" aria-hidden="true"><i></i><i></i><i></i><span>hum</span></div>
+            <div class="np" aria-hidden="true">
+              <p class="np__src"><b>●</b> YouTube Music</p>
+              <Image class="np__cover" src={dummy} widths={[176, 264, 528]} sizes="264px" alt="" />
+              <div class="np__bars"></div>
+              <p class="np__title"><b>Glory Box</b><br /><span>Portishead · Dummy</span></p>
+              <p class="np__time"><span class="np__at">1:37</span><span><span class="np__played"></span><span class="np__rest"></span></span><span>5:08</span></p>
+              <p class="np__vol">vol 70</p>
+              <div class="np__lyrics" data-lrc={lrc}><p class="np__note"></p><div class="np__rows"></div></div>
+              <p class="np__hints"><b>hum</b><span><span><kbd>v</kbd> library</span><span><kbd>space</kbd> pause</span><span><kbd>f</kbd> like</span><span><kbd>l</kbd> lyrics</span><span><kbd>b</kbd> bars</span><span><kbd>?</kbd> keys</span></span></p>
+            </div>
+          </div>
+          <figcaption class="small"><kbd class="hum-key">l</kbd> and <kbd class="hum-key">b</kbd> turn the lyrics and bars off.</figcaption>
+        </figure>
       </section>
 
       <div class="wrap"><Wave class="divider" played="46%" /></div>
@@ -314,6 +335,124 @@ hum</code></pre><CopyButton /></div>
           if (!inView(install)) install.scrollIntoView({ block: "start" });
         }
       });
+
+      // Now playing, drawn the way hum draws it, from the timed lyrics burned into the page.
+      const np = document.querySelector<HTMLElement>(".np");
+      if (np) {
+        const rowsEl = np.querySelector<HTMLElement>(".np__rows")!;
+        const note = np.querySelector<HTMLElement>(".np__note")!;
+        const barsEl = np.querySelector<HTMLElement>(".np__bars")!;
+        const atEl = np.querySelector<HTMLElement>(".np__at")!;
+        const playedEl = np.querySelector<HTMLElement>(".np__played")!;
+        const restEl = np.querySelector<HTMLElement>(".np__rest")!;
+        const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+        const phone = matchMedia("(max-width: 720px)");
+        // From 1:37, as in the stage at the top, for a minute and a half, then back.
+        const FROM = 97, LEN = 90, SONG = 308;
+        let lines: { at: number | null; text: string }[] = [];
+        let rows: HTMLElement[] = [];
+
+        const load = () => {
+          const lrc = np.querySelector<HTMLElement>(".np__lyrics")!.dataset.lrc ?? "";
+          // "[mm:ss.xx] words", one line each. Keep the stretch that plays here, and the blank
+          // lines between verses, without a time of their own, as hum shows them.
+          for (const raw of lrc.split("\n")) {
+            const m = raw.match(/^\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)$/);
+            if (!m) continue;
+            const at = +m[1] * 60 + +m[2];
+            if (at < FROM - 45 || at > FROM + LEN + 30) continue;
+            lines.push({ at: m[3] ? at : null, text: m[3] });
+          }
+          if (!lines.length) { note.textContent = "No lyrics for this song."; return; }
+          rows = lines.map((l) => {
+            const el = document.createElement("div");
+            el.className = "np__row";
+            el.textContent = l.text || " ";
+            return el;
+          });
+          rowsEl.replaceChildren(...rows);
+        };
+
+        let bars: HTMLElement[] = [];
+        const makeBars = () => {
+          const n = phone.matches ? 11 : 16;
+          if (bars.length === n) return;
+          bars = Array.from({ length: n }, () => document.createElement("span"));
+          bars.forEach((b) => (b.className = "np__bar"));
+          barsEl.replaceChildren(...bars);
+        };
+        const levels: number[] = [];
+        const m = { top: null as number | null, steps: 0, at: 0, line: null as number | null, fading: null as null | { line: number; at: number } };
+        let t0 = 0;
+
+        const draw = (now: number) => {
+          const pos = still ? 20 : ((now - t0) / 1000) % LEN;
+          const secs = FROM + pos;
+          // The clock and the bar, in ━ and a half ╸, as hum draws them.
+          const w = phone.matches ? 22 : 44;
+          const halves = Math.round((secs / SONG) * w * 2);
+          const full = Math.floor(halves / 2);
+          atEl.textContent = `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, "0")}`;
+          playedEl.textContent = "━".repeat(full) + (halves % 2 ? "╸" : "");
+          restEl.textContent = "━".repeat(Math.max(0, w - full - (halves % 2)));
+
+          // Bars: one column each, a column apart, growing up from the bottom row in eighths.
+          makeBars();
+          const t = still ? 3.3 : (now - t0) / 1000;
+          const kick = Math.exp(-((t % 0.625) / 0.625) * 5);
+          bars.forEach((bar, i) => {
+            const f = i / (bars.length - 1);
+            const wob = 0.5 + 0.5 * Math.sin(t * (2.1 + i * 0.37) + i * 1.7);
+            const want = (0.78 - 0.42 * f) * (0.5 * kick * (1 - f * 0.6) + 0.5 * wob) + (still ? 0 : Math.random() * 0.08);
+            levels[i] = want > (levels[i] ?? 0) ? want : Math.max(want, (levels[i] ?? 0) - 0.05);
+            const e = Math.round(Math.min(1, levels[i]) * 24);
+            // A quiet bar keeps a dim eighth along the bottom.
+            bar.style.setProperty("--e", String(e || 1));
+            bar.classList.toggle("base", !e);
+          });
+
+          if (!rows.length) return;
+          // The sung line, two fifths down the pane; the list moves a row at a time, the first
+          // at once and each next a little later, and the line just sung goes plain, then dim.
+          let line: number | null = null;
+          lines.forEach((l, i) => { if (l.at !== null && l.at <= secs) line = i; });
+          const h = phone.matches ? 7 : 21;
+          const target = Math.max(0, Math.min((line ?? 0) - Math.floor((h * 2) / 5), rows.length - h));
+          if (line !== m.line) {
+            const next = m.line !== null && line !== null && line > m.line && lines.slice(m.line + 1, line).every((l) => !l.text);
+            m.fading = next ? { line: m.line!, at: now } : null;
+            m.line = line;
+          }
+          if (m.top === null || Math.abs(m.top - target) > 6) { m.top = target; m.steps = 0; }
+          else if (m.top !== target && (m.steps === 0 || now - m.at >= 50 + 25 * m.steps)) {
+            m.top += target > m.top ? 1 : -1; m.steps += 1; m.at = now;
+          }
+          if (m.top === target) m.steps = 0;
+          rowsEl.style.setProperty("--top", String(m.top));
+          const fading = m.fading && now - m.fading.at < 200 ? m.fading.line : null;
+          rows.forEach((el, i) => {
+            el.className = "np__row" + (i === line ? " now" : i === fading ? "" : line !== null && i < line ? " past" : "");
+          });
+        };
+
+        // It plays while it's on screen.
+        let raf = 0, last = 0, shown = false;
+        load();
+        const loop = (now: number) => {
+          raf = requestAnimationFrame(loop);
+          if (now - last < 33) return;
+          last = now;
+          draw(now);
+        };
+        new IntersectionObserver(([e]) => {
+          shown = e.isIntersecting;
+          if (!shown) { cancelAnimationFrame(raf); raf = 0; return; }
+          if (!t0) t0 = performance.now();
+          if (still) draw(performance.now());
+          else if (!raf) raf = requestAnimationFrame(loop);
+        }, { threshold: 0.4 }).observe(np);
+        draw(performance.now());
+      }
     </script>
   </body>
 </html>
