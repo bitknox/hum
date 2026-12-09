@@ -86,19 +86,31 @@ if (document.documentElement.classList.contains("motion")) {
   });
 }
 
-/** Types the command a key at a time, at a person's uneven pace, then presses enter. */
+/** Types each command a key at a time, at a person's uneven pace, and presses enter. */
 function typeOut(meter: HTMLElement) {
-  const typed = meter.querySelector<HTMLElement>(".typed");
-  const text = typed?.textContent ?? "";
-  if (!typed || !text) return meter.setAttribute("data-done", "");
-  let n = 0;
-  const key = () => {
-    n += 1;
-    typed.style.setProperty("--n", String(n));
-    if (n < text.length) setTimeout(key, 35 + Math.random() * 50 + (text[n - 1] === " " ? 70 : 0));
-    else setTimeout(() => meter.setAttribute("data-done", ""), 450);
+  const steps = [...meter.querySelectorAll<HTMLElement>(".step")];
+  const run = (i: number) => {
+    const step = steps[i];
+    if (!step) return meter.setAttribute("data-done", "");
+    step.setAttribute("data-on", "");
+    const typed = step.querySelector<HTMLElement>(".typed");
+    const text = typed?.textContent ?? "";
+    let n = 0;
+    const key = () => {
+      n += 1;
+      step.setAttribute("data-keys", "");
+      typed!.style.setProperty("--n", String(n));
+      if (n < text.length) setTimeout(key, 35 + Math.random() * 50 + (text[n - 1] === " " ? 70 : 0));
+      else
+        setTimeout(() => {
+          step.setAttribute("data-done", "");
+          setTimeout(() => run(i + 1), 500);
+        }, 450);
+    };
+    if (typed && text) setTimeout(key, i ? 350 : 400);
+    else run(i + 1);
   };
-  setTimeout(key, 400);
+  run(0);
 }
 
 function draw(s: Scrub) {

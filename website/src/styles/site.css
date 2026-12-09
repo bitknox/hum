@@ -249,7 +249,7 @@ body { margin: 0; background: var(--ground); }
   .term__size.on { opacity: 1; transition: opacity 0.05s; }
 }
 
-.signin { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); max-width: 640px; padding-top: var(--space-24); }
+.cli { display: grid; gap: var(--space-8); padding-top: var(--space-24); }
 
 .footer { display: grid; gap: var(--space-8); padding-block: var(--space-24) var(--space-12); }
 .footer .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-6); }
@@ -358,7 +358,7 @@ body { margin: 0; background: var(--ground); }
   .np__time { order: 2; margin-top: var(--row); }
   .np__vol, .np__hints { display: none; }
   .np[data-bars="off"] .np__cover { width: calc(11 * var(--row)); height: calc(11 * var(--row)); }
-  .signin { padding-top: var(--space-16); }
+  .cli { padding-top: var(--space-16); }
 }
 
 /* ---- Motion as the page moves. ----
@@ -381,14 +381,18 @@ body { margin: 0; background: var(--ground); }
 .motion .divider path { stroke-dashoffset: 140; transition: stroke-dashoffset 0.18s ease-in; }
 .motion .divider[data-rung] path { stroke-dashoffset: 0; transition: stroke-dashoffset 0.6s ease-out; }
 
-/* The command types out a key at a time (the script sets --n), then its output shows at once and
-   the cursor moves down to the new prompt. The cursor blinks while it waits and holds still while
-   keys come in, as a terminal's does. */
-.meter .typed { display: inline-block; vertical-align: bottom; overflow: hidden; white-space: pre; width: 38ch; }
-.motion .meter:not([data-done]) .typed { width: calc(var(--n, 0) * 1ch); }
-.motion .meter:not([data-done]) :is(.out, .prompt) { opacity: 0; }
-.motion .meter:not([data-done]) .cursor--typing { display: inline-block; }
-.motion .meter[data-in]:not([data-done]) .cursor--typing { animation: none; }
+/* Each command types out a key at a time (the script sets --n), then its output shows at once and
+   the next prompt comes. The cursor blinks while it waits and holds still while keys come in, as
+   a terminal's does. Lines to come keep their room, so nothing below moves. */
+.meter .typed { display: inline-block; vertical-align: bottom; overflow: hidden; white-space: pre; }
+/* Long output wraps, as it would in a narrow terminal. */
+.meter .out { white-space: pre-wrap; }
+.motion .meter .step:not([data-done]) .typed { width: calc(var(--n, 0) * 1ch); }
+.motion .meter .step:not([data-done]) .out { opacity: 0; }
+.motion .meter .step:not(:first-child):not([data-on]) { opacity: 0; }
+.motion .meter:not([data-done]) .prompt { opacity: 0; }
+.motion .meter .step:not([data-done]):is(:first-child, [data-on]) .cursor--typing { display: inline-block; }
+.motion .meter .step[data-keys] .cursor--typing { animation: none; }
 
 .motion .platforms-title:not([data-in]) .ln { opacity: 0; }
 .motion .platforms-title[data-in] .ln { animation: line-in 0.7s var(--ease-settle) both; }
