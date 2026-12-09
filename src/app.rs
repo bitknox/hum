@@ -177,11 +177,7 @@ impl Tab {
 /// The lists under a source tab, in order.
 /// A source's lists, in the order ← → walks them.
 pub fn library_keys(src: Source) -> Vec<PageKey> {
-    let mut keys = vec![PageKey::Liked(src), PageKey::Playlists(src), PageKey::Albums(src), PageKey::Browse(src)];
-    if src == Source::Spotify {
-        keys.insert(0, PageKey::ForYou(src));
-    }
-    keys
+    vec![PageKey::ForYou(src), PageKey::Liked(src), PageKey::Playlists(src), PageKey::Albums(src), PageKey::Browse(src)]
 }
 
 pub fn list_label(key: &PageKey) -> &'static str {
@@ -3512,9 +3508,11 @@ async fn fetch_rows(key: &PageKey, client: Client, coll: Option<Collection>) -> 
         if c.is_empty() { vec![Row::Note(note.into())] } else { c.into_iter().map(Row::Collection).collect() }
     };
     match key {
-        PageKey::ForYou(_) => {
-            let Client::Sp(sp) = client else { return Ok(Vec::new()) };
-            let shelves = sp.made_for_you().await.map_err(fail)?;
+        PageKey::ForYou(src) => {
+            let shelves = match &client {
+                Client::Sp(sp) => sp.made_for_you().await.map_err(fail)?,
+                Client::Yt(yt) => yt.made_for_you().await.map_err(fail)?,
+            };
             let mut rows = Vec::new();
             for (title, lists) in shelves {
                 if !rows.is_empty() {
@@ -3523,7 +3521,8 @@ async fn fetch_rows(key: &PageKey, client: Client, coll: Option<Collection>) -> 
                 rows.push(Row::Header(title));
                 rows.extend(lists.into_iter().map(Row::Collection));
             }
-            Ok(if rows.is_empty() { vec![Row::Note("Spotify has nothing made for you yet.".into())] } else { rows })
+            let none = format!("{} has nothing made for you yet.", src.name());
+            Ok(if rows.is_empty() { vec![Row::Note(none)] } else { rows })
         }
         PageKey::Liked(_) => Ok(tracks_or_note(client.liked().await.map_err(fail)?, "No liked songs yet.")),
         PageKey::Playlists(_) => Ok(colls_or_note(client.playlists().await.map_err(fail)?, "No playlists yet.")),

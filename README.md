@@ -27,9 +27,9 @@
 <br>
 
 hum plays your YouTube Music and Spotify libraries from one window in the terminal: liked songs,
-playlists, albums and Spotify's Made For You, with one queue and one search across both. A 10 MB
-download, written in Rust, in 40 MB of memory. No hum account and no server. Your sign-ins stay
-in files on your computer.
+playlists, albums and the mixes each makes for you, with one queue and one search across both.
+A 10 MB download, written in Rust, in 40 MB of memory. No hum account and no server. Your sign-ins
+stay in files on your computer.
 
 YouTube Music plays through mpv and yt-dlp. Spotify plays through Soloist, Spotify's own player
 for developers, and needs Premium.
@@ -171,8 +171,8 @@ background, so set `theme = "light"` there if yours is light.
 
 For YouTube Music, you sign in once in a browser window only hum uses, and hum keeps that
 window's youtube.com cookies in a file only your user can read. It reads your library from
-YouTube Music's web API with them, and plays songs with mpv and yt-dlp, as 256 kbps AAC with
-Premium. While a song plays, hum asks yt-dlp for the next one, so it starts at once.
+YouTube Music's web API with them, as the channel you last picked there; `channel = "@name"` in
+the config picks another. It plays songs with mpv and yt-dlp, as 256 kbps AAC with Premium. While a song plays, hum asks yt-dlp for the next one, so it starts at once.
 
 Spotify's library, search and Made For You come from its internal API, the one its own apps use,
 through [spotatui's fork](https://github.com/LargeModGames/spotatui-librespot) of

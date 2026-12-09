@@ -113,6 +113,13 @@ fn main() {
             std::fs::write(file, serde_json::to_string_pretty(&v)?)?;
             Ok(())
         }),
+        ["__ytget", path, file] => block(async {
+            // A signed-in page, to a file. The answer can name the account; it stays in the file.
+            let cfg = config::Config::load()?;
+            let text = youtube::YouTube::new(&cfg.cookies_path())?.raw_get(path).await?;
+            std::fs::write(file, text)?;
+            Ok(())
+        }),
         ["__ytraw", endpoint, body, file] => block(async {
             // One raw YouTube Music answer, asked signed out, to a file. Prints nothing from it.
             let cfg = config::Config::load()?;
@@ -177,6 +184,12 @@ fn main() {
                 ("spotify", []) => print(&spotify::Spotify::connect().await?.browse().await?),
                 ("spotify", [id]) => shelves(spotify::Spotify::connect().await?.category(id).await?),
                 ("youtube", []) => print(&youtube::YouTube::new(&cfg.cookies_path())?.browse().await?),
+                ("youtube", ["for-you"]) => {
+                    for (title, lists) in youtube::YouTube::new(&cfg.cookies_path())?.made_for_you().await? {
+                        println!("# {title}");
+                        lists.iter().for_each(|c| println!("  {} | {}", c.title, c.subtitle));
+                    }
+                }
                 ("youtube", [id]) => shelves(youtube::YouTube::new(&cfg.cookies_path())?.category(id).await?),
                 _ => bail!("hum __browse spotify|youtube [id]"),
             }

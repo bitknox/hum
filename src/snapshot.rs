@@ -1022,7 +1022,7 @@ mod tests {
         }
         assert_eq!(seen.first(), Some(&PageKey::Home));
         assert_eq!(seen.last(), Some(&PageKey::Settings));
-        assert_eq!(seen.len(), 13, "{seen:?}");
+        assert_eq!(seen.len(), 14, "{seen:?}");
         press(&mut app, KeyCode::Right);
         assert_eq!(app.stack, vec![PageKey::Settings]);
     }
