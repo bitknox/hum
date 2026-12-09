@@ -924,11 +924,11 @@ fn count_of(app: &App, key: &PageKey) -> Option<(String, Style)> {
         Some((app.spinner().to_string(), t.of(t.accent)))
     } else if p.error.is_some() {
         Some(("!".into(), t.bold(t.warn)))
-    } else if matches!(key, PageKey::Artist(..)) {
+    } else if matches!(key, PageKey::Artist(..) | PageKey::Browse(_) | PageKey::Category(..)) {
         // A mix of songs, records and artists adds up to nothing useful.
         None
     } else if p.loaded {
-        let n = p.rows.iter().filter(|r| matches!(r, Row::Track(_) | Row::Collection(_))).count();
+        let n = p.rows.iter().filter(|r| matches!(r, Row::Track(_) | Row::Collection(_) | Row::Category(_))).count();
         Some((crate::app::thousands(n), t.dim()))
     } else {
         None
@@ -1181,6 +1181,11 @@ fn list(buf: &mut Buffer, app: &mut App, x: u16, head_y: u16, y: u16, w: u16, h:
                 let shown = if hot { sel_shown } else { None };
                 cols.draw(buf, &t, x, yy, &a.name, "Artist", "", "", Some(a.source), tst, sst, shown);
             }
+            Row::Category(c) => {
+                let (tst, sst) = if hot { (t.bold(t.accent), t.of(t.accent)) } else { (t.of(t.fg), t.dim()) };
+                let shown = if hot { sel_shown } else { None };
+                cols.draw(buf, &t, x, yy, &c.title, "", "", "", Some(c.source), tst, sst, shown);
+            }
             Row::PlayContext(c) => {
                 let st = if hot { t.bold(t.accent) } else { t.of(t.fg) };
                 let nx = put(buf, x + 3, yy, "▶ ", right, t.of(if hot { t.accent } else { t.live }));
@@ -1394,7 +1399,9 @@ fn status_line(buf: &mut Buffer, app: &App, r: Rect) {
         &[("enter", "play"), ("a", "queue"), ("/", "new search"), ("?", "keys")]
     } else if matches!(page.and_then(|p| p.selected()), Some(Row::Collection(_))) {
         &[("enter", "open"), ("a", "queue"), ("← →", "tabs"), ("?", "keys")]
-    } else if matches!(page.and_then(|p| p.selected()), Some(Row::Artist(_))) {
+    } else if !deep && matches!(page.and_then(|p| p.selected()), Some(Row::Category(_))) {
+        &[("enter", "open"), ("← →", "tabs"), ("?", "keys")]
+    } else if matches!(page.and_then(|p| p.selected()), Some(Row::Artist(_) | Row::Category(_))) {
         &[("enter", "open"), ("esc", "back"), ("?", "keys")]
     } else if page.is_none_or(|p| p.selected().is_none()) {
         if deep {

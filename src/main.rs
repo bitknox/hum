@@ -137,6 +137,35 @@ fn main() {
             }
             Ok(())
         }),
+        ["__browse", source, rest @ ..] => block(async {
+            // Browse, or with an id one of its places, as names. Reads only.
+            let cfg = config::Config::load()?;
+            let print = |rows: &[model::Row]| {
+                for r in rows {
+                    match r {
+                        model::Row::Header(h) => println!("# {h}"),
+                        model::Row::Category(c) => println!("  {} [{}]", c.title, c.id),
+                        model::Row::Collection(c) => println!("  {:?} {} | {}", c.kind, c.title, c.subtitle),
+                        model::Row::Artist(a) => println!("  artist {}", a.name),
+                        _ => {}
+                    }
+                }
+            };
+            let shelves = |shelves: Vec<(String, Vec<model::Row>)>| {
+                for (title, rows) in shelves {
+                    println!("# {title} ({})", rows.len());
+                    print(&rows[..rows.len().min(3)]);
+                }
+            };
+            match (*source, rest) {
+                ("spotify", []) => print(&spotify::Spotify::connect().await?.browse().await?),
+                ("spotify", [id]) => shelves(spotify::Spotify::connect().await?.category(id).await?),
+                ("youtube", []) => print(&youtube::YouTube::new(&cfg.cookies_path())?.browse().await?),
+                ("youtube", [id]) => shelves(youtube::YouTube::new(&cfg.cookies_path())?.category(id).await?),
+                _ => bail!("hum __browse spotify|youtube [id]"),
+            }
+            Ok(())
+        }),
         ["__devices", rest @ ..] => block(async {
             // The account's Spotify Connect devices; with a name, moves playback there.
             let sp = spotify::Spotify::connect().await?;

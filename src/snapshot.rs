@@ -203,6 +203,16 @@ fn base_app() -> Result<App> {
         app.demo_page(key, rows);
     }
     app.demo_page(PageKey::ForYou(Source::Spotify), made_for_you());
+    let place =
+        |t: &str| Row::Category(crate::model::Category { source: Source::YouTube, id: slug(t), title: t.into() });
+    let mut browse = vec![place("New releases"), place("Charts"), Row::Note(String::new())];
+    browse.push(Row::Header("Moods & moments".into()));
+    browse.extend(["Chill", "Commute", "Energize", "Feel good", "Focus", "Party", "Sleep"].map(place));
+    browse.push(Row::Header("Genres".into()));
+    browse.extend(
+        ["Ambient", "Classical", "Dance & electronic", "Folk & acoustic", "Indie & alternative", "Jazz"].map(place),
+    );
+    app.demo_page(PageKey::Browse(Source::YouTube), browse);
     // Home: a few lists played from lately, then the mixes.
     let lists =
         |rows: Vec<Row>| rows.into_iter().filter_map(|r| if let Row::Collection(c) = r { Some(c) } else { None });
@@ -454,6 +464,8 @@ pub fn run(dir: &Path) -> Result<()> {
     app.newer = None;
     app.demo_open(PageKey::ForYou(Source::Spotify), 1);
     shot("foryou-120x30", &mut app, 120, 30)?;
+    app.demo_open(PageKey::Browse(Source::YouTube), 4);
+    shot("browse-120x30", &mut app, 120, 30)?;
     app.demo_open(PageKey::Home, 0);
     shot("home-120x30", &mut app, 120, 30)?;
     shot("home-80x24", &mut app, 80, 24)?;
@@ -844,7 +856,7 @@ mod tests {
         press(&mut app, KeyCode::Left);
         assert_eq!(app.stack, vec![PageKey::Home]);
         let mut seen = vec![app.stack[0].clone()];
-        for _ in 0..12 {
+        for _ in 0..14 {
             press(&mut app, KeyCode::Right);
             if seen.last() != Some(&app.stack[0]) {
                 seen.push(app.stack[0].clone());
@@ -852,7 +864,7 @@ mod tests {
         }
         assert_eq!(seen.first(), Some(&PageKey::Home));
         assert_eq!(seen.last(), Some(&PageKey::Settings));
-        assert_eq!(seen.len(), 11, "{seen:?}");
+        assert_eq!(seen.len(), 13, "{seen:?}");
         press(&mut app, KeyCode::Right);
         assert_eq!(app.stack, vec![PageKey::Settings]);
     }

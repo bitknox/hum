@@ -67,6 +67,15 @@ pub struct Artist {
     pub name: String,
 }
 
+/// A place in a service's Browse: a mood, a genre, the charts, new releases.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Category {
+    pub source: Source,
+    /// A Spotify page URI, or a YouTube Music browse id with its params after a `|`.
+    pub id: String,
+    pub title: String,
+}
+
 /// An artist's page: their best-known songs, then shelves of their records and of artists fans
 /// also play, titled as the service titles them.
 #[derive(Debug, Clone, Default)]
@@ -115,6 +124,7 @@ pub enum Row {
     Track(Track),
     Collection(Collection),
     Artist(Artist),
+    Category(Category),
     /// "Play this whole thing on Spotify" for playlists we can't list.
     PlayContext(Collection),
     Note(String),
@@ -147,6 +157,12 @@ impl Row {
             Row::Artist(a) => match a.source {
                 Source::YouTube => Some(format!("{YT}/channel/{}", a.id)),
                 Source::Spotify => spotify(&format!("spotify:artist:{}", a.id)),
+            },
+            Row::Category(c) => match c.source {
+                Source::Spotify => {
+                    c.id.strip_prefix("spotify:page:").map(|id| format!("https://open.spotify.com/genre/{id}"))
+                }
+                Source::YouTube => None,
             },
             Row::Header(_) | Row::Note(_) => None,
         }

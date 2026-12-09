@@ -3,7 +3,7 @@
 
 use crate::config::{self, Config};
 use crate::media::Media;
-use crate::model::{Artist, ArtistPage, Collection, CollectionKind, Lyrics, Row, SongLinks, Source, Track};
+use crate::model::{Artist, ArtistPage, Category, Collection, CollectionKind, Lyrics, Row, SongLinks, Source, Track};
 use crate::player::mpv::Mpv;
 use crate::player::soloist::Soloist;
 use crate::player::{Events, Kind, PlayerEvent, SoloistState};
@@ -35,6 +35,10 @@ pub enum PageKey {
     Liked(Source),
     Playlists(Source),
     Albums(Source),
+    /// Moods, genres, charts and new releases.
+    Browse(Source),
+    /// One place in Browse, by `Category::id`.
+    Category(Source, String),
     Collection(Source, String),
     Artist(Source, String),
     Settings,
@@ -47,6 +51,8 @@ impl PageKey {
             | PageKey::Liked(s)
             | PageKey::Playlists(s)
             | PageKey::Albums(s)
+            | PageKey::Browse(s)
+            | PageKey::Category(s, _)
             | PageKey::Collection(s, _)
             | PageKey::Artist(s, _) => Some(*s),
             _ => None,
@@ -158,6 +164,8 @@ impl Tab {
             | PageKey::Liked(s)
             | PageKey::Playlists(s)
             | PageKey::Albums(s)
+            | PageKey::Browse(s)
+            | PageKey::Category(s, _)
             | PageKey::Collection(s, _)
             | PageKey::Artist(s, _) => Tab::Source(*s),
         }
@@ -167,7 +175,7 @@ impl Tab {
 /// The lists under a source tab, in order.
 /// A source's lists, in the order ← → walks them.
 pub fn library_keys(src: Source) -> Vec<PageKey> {
-    let mut keys = vec![PageKey::Liked(src), PageKey::Playlists(src), PageKey::Albums(src)];
+    let mut keys = vec![PageKey::Liked(src), PageKey::Playlists(src), PageKey::Albums(src), PageKey::Browse(src)];
     if src == Source::Spotify {
         keys.insert(0, PageKey::ForYou(src));
     }
@@ -179,6 +187,7 @@ pub fn list_label(key: &PageKey) -> &'static str {
         PageKey::ForYou(_) => "Made For You",
         PageKey::Playlists(_) => "Playlists",
         PageKey::Albums(_) => "Albums",
+        PageKey::Browse(_) => "Browse",
         _ => "Liked songs",
     }
 }
@@ -365,6 +374,18 @@ impl Client {
             Client::Sp(c) => c.new_playlist(name, id).await,
         }
     }
+    async fn browse(&self) -> Result<Vec<Row>> {
+        match self {
+            Client::Yt(c) => c.browse().await,
+            Client::Sp(c) => c.browse().await,
+        }
+    }
+    async fn category(&self, id: &str) -> Result<Vec<(String, Vec<Row>)>> {
+        match self {
+            Client::Yt(c) => c.category(id).await,
+            Client::Sp(c) => c.category(id).await,
+        }
+    }
     async fn links(&self, id: &str) -> Result<SongLinks> {
         match self {
             Client::Yt(c) => c.links(id).await,
@@ -417,6 +438,7 @@ fn findable(row: &Row) -> Option<String> {
         Row::Track(t) => format!("{} {} {}", t.title, t.artist, t.album),
         Row::Collection(c) | Row::PlayContext(c) => format!("{} {}", c.title, c.subtitle),
         Row::Artist(a) => a.name.clone(),
+        Row::Category(c) => c.title.clone(),
         Row::Header(_) | Row::Note(_) => return None,
     };
     Some(s.to_lowercase())
@@ -931,7 +953,8 @@ impl App {
             PageKey::Liked(s) => format!("{} · Liked songs", s.name()),
             PageKey::Playlists(s) => format!("{} · Playlists", s.name()),
             PageKey::Albums(s) => format!("{} · Albums", s.name()),
-            PageKey::Collection(..) | PageKey::Artist(..) => String::new(),
+            PageKey::Browse(s) => format!("{} · Browse", s.name()),
+            PageKey::Category(..) | PageKey::Collection(..) | PageKey::Artist(..) => String::new(),
             PageKey::Settings => "Settings".into(),
         }
     }
@@ -1070,6 +1093,16 @@ impl App {
         let key = PageKey::Collection(c.source, c.id.clone());
         let page = self.pages.entry(key.clone()).or_insert_with(|| Page::new(c.title.clone()));
         page.collection = Some(c);
+        let need = !page.loaded && !page.loading;
+        self.stack.push(key.clone());
+        if need {
+            self.load(key);
+        }
+    }
+
+    fn open_category(&mut self, c: Category) {
+        let key = PageKey::Category(c.source, c.id.clone());
+        let page = self.pages.entry(key.clone()).or_insert_with(|| Page::new(c.title.clone()));
         let need = !page.loaded && !page.loading;
         self.stack.push(key.clone());
         if need {
@@ -2596,6 +2629,7 @@ impl App {
             }
             Row::Collection(c) => self.open_collection(c),
             Row::Artist(a) => self.open_artist(a),
+            Row::Category(c) => self.open_category(c),
             Row::PlayContext(c) => self.play_context(&c),
             _ => {}
         }
@@ -2649,6 +2683,7 @@ impl App {
             Row::Track(t) => t.title.clone(),
             Row::Collection(c) | Row::PlayContext(c) => c.title.clone(),
             Row::Artist(a) => a.name.clone(),
+            Row::Category(c) => c.title.clone(),
             _ => String::new(),
         };
         // The test build mustn't touch the clipboard.
@@ -2850,6 +2885,21 @@ async fn fetch(
         let name = a.name.clone();
         return Ok((artist_rows(a), Some(name)));
     }
+    if let PageKey::Category(_, id) = key {
+        let shelves = client.category(id).await.map_err(|e| PageError { title: first_line(&e), command: None })?;
+        let mut rows = Vec::new();
+        for (title, shelf) in shelves {
+            if !rows.is_empty() {
+                rows.push(Row::Note(String::new()));
+            }
+            rows.push(Row::Header(title));
+            rows.extend(shelf);
+        }
+        if rows.is_empty() {
+            rows.push(Row::Note("The service has nothing here right now.".into()));
+        }
+        return Ok((rows, None));
+    }
     fetch_rows(key, client, coll).await.map(|rows| (rows, None))
 }
 
@@ -2901,6 +2951,7 @@ async fn fetch_rows(key: &PageKey, client: Client, coll: Option<Collection>) -> 
         PageKey::Liked(_) => Ok(tracks_or_note(client.liked().await.map_err(fail)?, "No liked songs yet.")),
         PageKey::Playlists(_) => Ok(colls_or_note(client.playlists().await.map_err(fail)?, "No playlists yet.")),
         PageKey::Albums(_) => Ok(colls_or_note(client.albums().await.map_err(fail)?, "No saved albums yet.")),
+        PageKey::Browse(_) => client.browse().await.map_err(fail),
         PageKey::Collection(..) => {
             let Some(c) = coll else { return Ok(Vec::new()) };
             if c.spotify_uri.as_deref() == Some(crate::spotify::DJ) {
@@ -2925,7 +2976,12 @@ async fn fetch_rows(key: &PageKey, client: Client, coll: Option<Collection>) -> 
             }
             Ok(tracks_or_note(tracks, "This is empty."))
         }
-        PageKey::Home | PageKey::Queue | PageKey::Search | PageKey::Settings | PageKey::Artist(..) => Ok(Vec::new()),
+        PageKey::Home
+        | PageKey::Queue
+        | PageKey::Search
+        | PageKey::Settings
+        | PageKey::Artist(..)
+        | PageKey::Category(..) => Ok(Vec::new()),
     }
 }
 

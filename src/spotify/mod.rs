@@ -9,7 +9,9 @@
 
 pub mod session;
 
-use crate::model::{Artist, ArtistPage, Collection, CollectionKind, LyricLine, Lyrics, Row, SongLinks, Source, Track};
+use crate::model::{
+    Artist, ArtistPage, Category, Collection, CollectionKind, LyricLine, Lyrics, Row, SongLinks, Source, Track,
+};
 use anyhow::{Context, Result, anyhow, bail};
 use librespot_core::{Session, SpotifyUri};
 use librespot_metadata::{Album, Metadata};
@@ -24,7 +26,12 @@ use std::collections::HashMap;
 use tokio::sync::Mutex;
 
 /// Pathfinder persisted queries, newest first. A retired hash answers 412.
-const BROWSE_PAGE: &[&str] = &["f5c4e6d668f5716464a231c1cc8b22c1cbf6ad68b09929fd7de813a30581298b"];
+const BROWSE_PAGE: &[&str] = &[
+    "f5c4e6d668f5716464a231c1cc8b22c1cbf6ad68b09929fd7de813a30581298b",
+    "6725ed9af4252225fb94a93debf333e019889f1e2ee732642a3285d0f342ed2d",
+];
+/// Every category, as Search shows them before anything is typed.
+const BROWSE_ALL: &[&str] = &["dbd8b55e09a58afc52eab438bc228ba28fd72ac2f2148c6c26354980e4579001"];
 const SEARCH_DESKTOP: &[&str] = &[
     "eef7cc54888d91bdd6802623477873caa3948ae173a0c34fd86827b267e94c03",
     "fcad5a3e0d5af727fb76966f06971c19cfa2275e6ff7671196753e008611873c",
@@ -32,6 +39,8 @@ const SEARCH_DESKTOP: &[&str] = &[
     "4801118d4a100f756e833d33984436a3899cff359c532f8fd3aaf174b60b3b49",
 ];
 const MADE_FOR_YOU_PAGE: &str = "spotify:page:0JQ5DAt0tbjZptfcdMSKl3";
+const NEW_RELEASES_PAGE: &str = "spotify:page:0JQ5DAqbMKFz6FAsUtgAab";
+const CHARTS_PAGE: &str = "spotify:page:0JQ5DAudkNjCgYMM0TZXDw";
 
 /// Spotify's AI DJ: listed on Made For You, playable as a whole.
 pub const DJ: &str = "spotify:playlist:37i9dQZF1EYkqdzj48dyYq";
@@ -199,6 +208,88 @@ impl Spotify {
             }
         }
         Ok(shelves)
+    }
+
+    /// Browse: Spotify's categories of music, as Search shows them before anything is typed.
+    /// Podcasts and audiobooks are left out, and Made For You has its own list.
+    pub async fn browse(&self) -> Result<Vec<Row>> {
+        let v = self.raw_browse_all().await?;
+        let start = &v["data"]["browseStart"];
+        if start["__typename"] != "BrowseSectionContainer" {
+            bail!("Spotify didn't send its categories ({}). hum may need an update.", start["__typename"]);
+        }
+        let mut all = start["sections"]["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|sec| sec["sectionItems"]["items"].as_array().into_iter().flatten())
+            .filter_map(category_of)
+            .filter(|c| {
+                let talk = ["Podcast", "Audiobook"].iter().any(|w| c.title.contains(w));
+                // Spotify's spoken-word categories have their own id prefix.
+                !talk && c.id != MADE_FOR_YOU_PAGE && !c.id.starts_with("spotify:page:0JQ5IMC")
+            })
+            .collect::<Vec<_>>();
+        // New releases and the charts first, as YouTube Music's Browse has them.
+        all.sort_by_key(|c| [NEW_RELEASES_PAGE, CHARTS_PAGE].iter().position(|p| *p == c.id).unwrap_or(2));
+        Ok(all.into_iter().map(Row::Category).collect())
+    }
+
+    /// A category's shelves of playlists, albums and smaller categories.
+    pub async fn category(&self, uri: &str) -> Result<Vec<(String, Vec<Row>)>> {
+        let page = self.raw_browse_page(uri).await?;
+        let browse = &page["data"]["browse"];
+        if browse["__typename"] != "BrowseSectionContainer" {
+            bail!("Spotify didn't send this page ({}). hum may need an update.", browse["__typename"]);
+        }
+        let mut shelves = Vec::new();
+        for sec in browse["sections"]["items"].as_array().into_iter().flatten() {
+            let title = sec["data"]["title"]["transformedLabel"]
+                .as_str()
+                .or(sec["data"]["title"]["text"].as_str())
+                .unwrap_or("")
+                .to_string();
+            let rows: Vec<Row> = sec["sectionItems"]["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|it| {
+                    let d = &it["content"]["data"];
+                    match d["__typename"].as_str()? {
+                        "Playlist" => made_for_you_row(d).map(Row::Collection),
+                        "Album" => browse_album(d).map(Row::Collection),
+                        "BrowseSectionContainer" => category_of(it).map(Row::Category),
+                        _ => None,
+                    }
+                })
+                .collect();
+            if !title.is_empty() && !rows.is_empty() {
+                shelves.push((title, rows));
+            }
+        }
+        Ok(shelves)
+    }
+
+    /// The browse start's raw answer.
+    pub async fn raw_browse_all(&self) -> Result<Value> {
+        let vars = json!({
+            "pagePagination": { "offset": 0, "limit": 10 },
+            "sectionPagination": { "offset": 0, "limit": 99 },
+            "browseEndUserIntegration": "INTEGRATION_WEB_PLAYER",
+        });
+        self.pathfinder("browseAll", BROWSE_ALL, vars).await
+    }
+
+    /// A browse page's raw answer.
+    pub async fn raw_browse_page(&self, uri: &str) -> Result<Value> {
+        let vars = json!({
+            "uri": uri,
+            "pagePagination": { "offset": 0, "limit": 20 },
+            "sectionPagination": { "offset": 0, "limit": 20 },
+            "browseEndUserIntegration": "INTEGRATION_WEB_PLAYER",
+            "includeEpisodeContentRatingsV2": false,
+        });
+        self.pathfinder("browsePage", BROWSE_PAGE, vars).await
     }
 
     pub async fn collection_tracks(&self, c: &Collection) -> Result<Vec<Track>> {
@@ -666,6 +757,29 @@ fn playlist_cover(a: &librespot_protocol::playlist4_external::ListAttributes) ->
     let pic = a.picture();
     (!pic.is_empty())
         .then(|| format!("https://i.scdn.co/image/{}", pic.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+}
+
+fn category_of(item: &Value) -> Option<Category> {
+    let uri = item["uri"].as_str().filter(|u| u.starts_with("spotify:page:"))?;
+    let card = &item["content"]["data"]["data"]["cardRepresentation"];
+    let title = card["title"]["transformedLabel"].as_str()?;
+    Some(Category { source: Source::Spotify, id: uri.to_string(), title: title.to_string() })
+}
+
+fn browse_album(d: &Value) -> Option<Collection> {
+    let id = d["uri"].as_str()?.strip_prefix("spotify:album:")?;
+    let artist = d["artists"]["items"][0]["profile"]["name"].as_str().map(String::from);
+    Some(Collection {
+        source: Source::Spotify,
+        kind: CollectionKind::Album,
+        id: id.to_string(),
+        title: d["name"].as_str().unwrap_or("Untitled").to_string(),
+        subtitle: artist.clone().unwrap_or_default(),
+        artist,
+        art: d["coverArt"]["sources"][0]["url"].as_str().map(String::from),
+        spotify_uri: None,
+        mine: false,
+    })
 }
 
 fn made_for_you_row(d: &Value) -> Option<Collection> {

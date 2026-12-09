@@ -7,7 +7,8 @@
 //! (playlist and album tiles).
 
 use crate::model::{
-    Artist, ArtistPage, Collection, CollectionKind, LyricLine, Lyrics, Row, SongLinks, Source, Track, parse_duration,
+    Artist, ArtistPage, Category, Collection, CollectionKind, LyricLine, Lyrics, Row, SongLinks, Source, Track,
+    parse_duration,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -233,6 +234,30 @@ impl YouTube {
             Some("STATUS_SUCCEEDED") => Ok(()),
             _ => bail!("YouTube Music didn't add the song"),
         }
+    }
+
+    /// Browse: new releases and the charts, then the moods and genres.
+    pub async fn browse(&self) -> Result<Vec<Row>> {
+        let moods = self.post_as("browse", json!({ "browseId": "FEmusic_moods_and_genres" }), &[], false).await?;
+        let place = |id: &str, title: &str| {
+            Row::Category(Category { source: Source::YouTube, id: id.into(), title: title.into() })
+        };
+        let mut rows = vec![place("FEmusic_new_releases", "New releases"), place("FEmusic_charts", "Charts")];
+        let rest = categories_of(&moods);
+        if !rest.is_empty() {
+            rows.push(Row::Note(String::new()));
+        }
+        rows.extend(rest);
+        Ok(rows)
+    }
+
+    /// A Browse place's shelves.
+    pub async fn category(&self, id: &str) -> Result<Vec<(String, Vec<Row>)>> {
+        let body = match id.split_once('|') {
+            Some((id, params)) => json!({ "browseId": id, "params": params }),
+            None => json!({ "browseId": id }),
+        };
+        Ok(shelves_of(&self.post_as("browse", body, &[], false).await?))
     }
 
     /// Takes the `nth` (from 0) appearance of a song out of a playlist.
@@ -738,28 +763,72 @@ fn parse_artist_page(v: &Value) -> ArtistPage {
             mine: false,
         });
     }
-    let mut carousels = Vec::new();
-    walk(v.get("contents").unwrap_or(&Value::Null), "musicCarouselShelfRenderer", &mut carousels);
-    for c in carousels {
-        let title = c.pointer("/header/musicCarouselShelfBasicHeaderRenderer/title").map(text_of).unwrap_or_default();
-        let mut tiles = Vec::new();
-        walk(c.get("contents").unwrap_or(&Value::Null), "musicTwoRowItemRenderer", &mut tiles);
-        let rows: Vec<Row> = tiles
-            .into_iter()
-            .filter_map(|t| match browse_id(t) {
-                Some(id) if id.starts_with("UC") => Some(Row::Artist(Artist {
-                    source: Source::YouTube,
-                    id: id.to_string(),
-                    name: text_of(t.get("title")?),
-                })),
-                _ => parse_tile(t).map(Row::Collection),
-            })
-            .collect();
-        if !title.is_empty() && !rows.is_empty() {
-            page.shelves.push((title, rows));
+    page.shelves = shelves_of(v);
+    page
+}
+
+/// A page's shelves of records, playlists and artists, each under its title.
+fn shelves_of(v: &Value) -> Vec<(String, Vec<Row>)> {
+    let contents = v.get("contents").unwrap_or(&Value::Null);
+    let mut out = Vec::new();
+    for (kind, header) in [
+        ("musicCarouselShelfRenderer", "/header/musicCarouselShelfBasicHeaderRenderer/title"),
+        ("gridRenderer", "/header/gridHeaderRenderer/title"),
+    ] {
+        let mut shelves = Vec::new();
+        walk(contents, kind, &mut shelves);
+        for c in shelves {
+            let title = c.pointer(header).map(text_of).unwrap_or_default();
+            let mut tiles = Vec::new();
+            walk(c.get("contents").or(c.get("items")).unwrap_or(&Value::Null), "musicTwoRowItemRenderer", &mut tiles);
+            let rows: Vec<Row> = tiles
+                .into_iter()
+                .filter_map(|t| match browse_id(t) {
+                    Some(id) if id.starts_with("UC") => Some(Row::Artist(Artist {
+                        source: Source::YouTube,
+                        id: id.to_string(),
+                        name: text_of(t.get("title")?),
+                    })),
+                    _ => parse_tile(t).map(Row::Collection),
+                })
+                .collect();
+            if !title.is_empty() && !rows.is_empty() {
+                out.push((title, rows));
+            }
         }
     }
-    page
+    out
+}
+
+/// Explore's moods and genres, each as a place to open.
+fn categories_of(v: &Value) -> Vec<Row> {
+    let mut grids = Vec::new();
+    walk(v.get("contents").unwrap_or(&Value::Null), "gridRenderer", &mut grids);
+    let mut rows = Vec::new();
+    for g in grids {
+        let title = g.pointer("/header/gridHeaderRenderer/title").map(text_of).unwrap_or_default();
+        let mut buttons = Vec::new();
+        walk(g.get("items").unwrap_or(&Value::Null), "musicNavigationButtonRenderer", &mut buttons);
+        let found: Vec<Row> = buttons
+            .into_iter()
+            .filter_map(|b| {
+                let at = b.pointer("/clickCommand/browseEndpoint")?;
+                let id = at.get("browseId")?.as_str()?;
+                let id = match at.get("params").and_then(Value::as_str) {
+                    Some(p) => format!("{id}|{p}"),
+                    None => id.to_string(),
+                };
+                Some(Row::Category(Category { source: Source::YouTube, id, title: text_of(b.get("buttonText")?) }))
+            })
+            .collect();
+        if !found.is_empty() {
+            if !title.is_empty() {
+                rows.push(Row::Header(title));
+            }
+            rows.extend(found);
+        }
+    }
+    rows
 }
 
 fn collect_collections(pages: &[Value]) -> Vec<Collection> {

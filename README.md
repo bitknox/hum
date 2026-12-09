@@ -93,6 +93,8 @@ Also in hum:
 - `m` on a song goes to its artist or its album, in now playing too. An artist's page lists
   their best-known songs, then their albums and singles, and on YouTube Music the artists fans
   also play.
+- Browse, the last list in each service's tab, has new releases, the charts, and the moods and
+  genres each service curates, each opening onto its playlists and albums.
 - Start radio, also under `m`, fills the queue with songs like that one, as its service picks
   them. A song that's already playing carries on.
 - Add to a playlist, under `m` as well, puts the song at the end of one of your playlists or in
