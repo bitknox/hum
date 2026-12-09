@@ -45,8 +45,7 @@ Control the running hum:
   hum play | pause | toggle            play, pause, or whichever it isn't doing
   hum next | prev                      the next or previous song
   hum status [--json]                  what's playing
-
-Config: ~/.config/hum/config.toml";
+";
 
 fn block<F: Future<Output = Result<()>>>(f: F) -> Result<()> {
     tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(f)
@@ -376,7 +375,7 @@ fn main() {
             Ok(())
         }),
         ["-h" | "--help" | "help"] => {
-            println!("{USAGE}");
+            println!("{USAGE}\nConfig: {}", config::config_path().display());
             Ok(())
         }
         ["-V" | "--version"] => {
@@ -384,7 +383,7 @@ fn main() {
             Ok(())
         }
         _ => {
-            eprintln!("{USAGE}");
+            eprintln!("{USAGE}\nConfig: {}", config::config_path().display());
             std::process::exit(2);
         }
     };

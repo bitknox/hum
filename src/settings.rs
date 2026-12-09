@@ -784,6 +784,12 @@ impl App {
             self.run_job(Job::SoloistInstall, async move { crate::setup::install_soloist(&bin).await });
             return;
         }
+        // Without its key Soloist only stops again. Settings and `hum login soloist` add one.
+        if !config::soloist_has_key() {
+            self.soloist_state = SoloistState::NeedsKey;
+            self.soloist_err = Some("Spotify playback needs Soloist's API key. Add it in Settings.".into());
+            return;
+        }
         match Soloist::spawn(&self.cfg, ptx) {
             Ok(s) => {
                 self.soloist = Some(s);

@@ -388,11 +388,10 @@ pub async fn doctor() -> Result<()> {
             let v = version_of(bin.to_str().unwrap_or("soloist"), "-V").unwrap_or_default();
             line(Some(true), format!("Soloist {v}"));
             let dir = config::soloist_data_dir();
-            let has_files = std::fs::read_dir(&dir).map(|d| d.count() > 0).unwrap_or(false);
-            if has_files {
+            if config::soloist_has_key() {
                 line(Some(true), format!("Soloist data in {}", dir.display()));
             } else {
-                line(None, "Soloist has no key or pairing yet. Run `hum login soloist`.");
+                line(None, "Soloist has no API key yet. Run `hum login soloist`.");
             }
         } else {
             line(Some(false), "Soloist isn't installed. Run `hum soloist download`.");

@@ -1204,7 +1204,7 @@ mod tests {
         let mut app = base_app().unwrap();
         let mut q = crate::queue::Queue::new();
         q.replace(tracks(Some(Source::YouTube))[..5].to_vec(), 2);
-        app.restore(crate::session::Session { queue: q, pos_ms: 95_000 });
+        app.restore(crate::session::Session { queue: q, pos_ms: 95_000, shuffle: None, repeat: None });
         assert_eq!(app.now.state, PlayState::Paused);
         assert_eq!(app.position(), 95_000);
         // The player, empty, reports nothing useful; the place stays.
