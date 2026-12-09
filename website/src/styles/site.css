@@ -323,7 +323,7 @@ body { margin: 0; background: var(--ground); }
    each line, and above the footer it has played out, like the wordmark's tail. */
 .divider { height: 32px; }
 .divider .hum-wave__played { height: 2px; }
-.divider .hum-wave__rest { margin-left: 0; }
+.divider .hum-wave__rest, .hero-wave .hum-wave__rest { margin-left: 0; }
 .divider svg { width: 72px; height: 24px; }
 .divider path { stroke-width: 2.5; stroke-dasharray: 140; }
 .footer .divider { margin-bottom: var(--space-4); }
