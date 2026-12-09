@@ -170,7 +170,7 @@ const mark =
           <!-- hum itself at every width from 80, hum's minimum, to 150 columns (public/widths.json, from
                hum __snapshot --widths). Wide screens only; phones keep the picture above. -->
           <div class="term" hidden>
-            <div class="win__bar" aria-hidden="true"><i></i><i></i><i></i><span>hum</span></div>
+            <div class="win__bar" aria-hidden="true"><i></i><i></i><i></i><span>hum</span><span class="term__dims"></span></div>
             <div class="term__screen" role="img" aria-label="hum">
               <div class="term__rows"></div>
               <Image class="term__art" src={agaetis} widths={[240, 480]} sizes="240px" alt="" />
@@ -548,6 +548,7 @@ hum</code></pre><CopyButton /></div>
         const rowsEl = term.querySelector<HTMLElement>(".term__rows")!;
         const art = term.querySelector<HTMLElement>(".term__art")!;
         const size = term.querySelector<HTMLElement>(".term__size")!;
+        const dims = term.querySelector<HTMLElement>(".term__dims")!;
         const edge = term.querySelector<HTMLElement>(".term__edge")!;
         type Frame = { w: number; rows: [string, number, number][][]; art: [number, number, number, number] | null };
         let pal: string[] = [], frames = new Map<number, Frame>();
@@ -571,6 +572,8 @@ hum</code></pre><CopyButton /></div>
           screen.setAttribute("aria-label", c < 100
             ? `hum at ${c} columns: the list fills the window and the player is a strip along the bottom`
             : `hum at ${c} columns: the player on the left, the list on the right`);
+          // The size in the title bar, as a terminal shows it.
+          dims.textContent = `${c} × 32`;
           edge.setAttribute("aria-valuenow", String(c));
           edge.setAttribute("aria-valuetext", `${c} columns`);
           if (quiet) return;
