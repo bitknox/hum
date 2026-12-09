@@ -209,8 +209,14 @@ fn activity(p: &Presence) -> Value {
             "large_image": image,
             "large_text": field(if t.album.is_empty() { service } else { &t.album }),
         },
-        "buttons": [{ "label": label, "url": link }],
+        // Discord shows the buttons to everyone but you.
+        "buttons": [{ "label": label, "url": link }, { "label": "Get hum", "url": "https://humtui.dev" }],
     });
+    // On a cover, hum's logo sits in its corner.
+    if image != "hum" {
+        a["assets"]["small_image"] = json!("hum");
+        a["assets"]["small_text"] = json!("hum");
+    }
     if let Some(d) = t.duration_ms {
         a["timestamps"]["end"] = json!(p.started_ms + d);
     }
@@ -243,6 +249,8 @@ mod tests {
         assert_eq!(a["state"], "Massive Attack");
         assert_eq!(a["timestamps"]["end"], 331_000);
         assert_eq!(a["buttons"][0]["url"], "https://open.spotify.com/track/67Hna13dNDkZvBpTXRIaOJ");
+        assert_eq!(a["buttons"][1]["url"], "https://humtui.dev");
+        assert_eq!(a["assets"]["small_image"], "hum");
         assert_eq!(a["assets"]["large_image"], "https://i.scdn.co/image/ab67616d0000b273");
     }
 
@@ -277,6 +285,7 @@ mod tests {
         assert_eq!(a["details"], "X ");
         assert_eq!(a["assets"]["large_text"], "YouTube Music");
         assert_eq!(a["assets"]["large_image"], "hum");
+        assert!(a["assets"].get("small_image").is_none());
         assert_eq!(a["buttons"][0]["url"], "https://music.youtube.com/watch?v=abc");
     }
 }

@@ -33,6 +33,19 @@ pub struct YouTube {
     sapisid: std::sync::Mutex<Option<String>>,
     /// The last renewal from the sign-in window's profile: when, and whether it worked.
     renewed: tokio::sync::Mutex<Option<(std::time::Instant, bool)>>,
+    /// The brand-account channel requests are made as, once known. None is the account's own.
+    channel: tokio::sync::OnceCell<Option<String>>,
+}
+
+/// One of the channels a Google account can use YouTube Music as.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Channel {
+    pub name: String,
+    pub handle: String,
+    /// Set for a brand-account channel; the account's own channel has none.
+    pub page_id: Option<String>,
+    /// The one the browser last picked.
+    pub selected: bool,
 }
 
 /// YouTube Music turned the sign-in down. hum renews it once and asks again.
@@ -75,6 +88,7 @@ impl YouTube {
             cookies_file: cookies_file.to_path_buf(),
             sapisid: std::sync::Mutex::new(sapisid),
             renewed: tokio::sync::Mutex::new(None),
+            channel: tokio::sync::OnceCell::new(),
         })
     }
 
@@ -168,10 +182,39 @@ impl YouTube {
         }
     }
 
+    /// The account's channels, from YouTube Music's Switch account menu.
+    pub async fn channels(&self) -> Result<Vec<Channel>> {
+        let text = self.raw_get("getAccountSwitcherEndpoint").await?;
+        let v: Value = serde_json::from_str(text.trim_start_matches(")]}'"))?;
+        Ok(parse_channels(&v))
+    }
+
+    /// The brand-account channel to ask as: the one the config names, or else the one the
+    /// browser last picked. Asked once; a failure is asked again next time.
+    async fn page_id(&self) -> Option<String> {
+        if self.sapisid.lock().unwrap().is_none() || cfg!(test) {
+            return None;
+        }
+        let pick = || async {
+            let want = crate::config::Config::load().ok().and_then(|c| c.youtube.channel);
+            let all = self.channels().await?;
+            let chosen = match want {
+                Some(h) => all.iter().find(|c| c.handle.eq_ignore_ascii_case(&h)),
+                None => all.iter().find(|c| c.selected),
+            };
+            anyhow::Ok(chosen.and_then(|c| c.page_id.clone()))
+        };
+        self.channel.get_or_try_init(pick).await.ok().cloned().flatten()
+    }
+
     async fn send(&self, endpoint: &str, mut body: Value, query: &[(&str, &str)], account: bool) -> Result<Value> {
+        let user = match self.page_id().await {
+            Some(id) => json!({ "onBehalfOfUser": id }),
+            None => json!({}),
+        };
         body["context"] = json!({
             "client": { "clientName": "WEB_REMIX", "clientVersion": CLIENT_VERSION, "hl": "en" },
-            "user": {}
+            "user": user
         });
         let mut req = self
             .http
@@ -458,6 +501,22 @@ impl YouTube {
     }
 
     /// One raw answer, asked signed in, for `hum __ytraw --signed-in`.
+    /// A signed-in GET of a YouTube Music page, as text. For looking into answers by hand.
+    pub async fn raw_get(&self, path: &str) -> Result<String> {
+        let mut req = self
+            .http
+            .get(format!("{ORIGIN}/{path}"))
+            .header("User-Agent", UA)
+            .header("Referer", format!("{ORIGIN}/"))
+            .header("Cookie", self.cookie_header());
+        if let Some(sapisid) = self.sapisid.lock().unwrap().clone() {
+            req = req.header("Authorization", sapisid_hash(&sapisid));
+        }
+        let resp = req.send().await?;
+        self.keep_rotated(resp.headers());
+        Ok(resp.error_for_status()?.text().await?)
+    }
+
     pub async fn raw_signed_in(&self, endpoint: &str, body: Value) -> Result<Value> {
         self.post(endpoint, body, &[]).await
     }
@@ -470,6 +529,19 @@ impl YouTube {
     /// One raw browse response, for `hum __yt`.
     pub async fn raw_browse(&self, browse_id: &str) -> Result<Value> {
         self.post("browse", json!({ "browseId": browse_id }), &[]).await
+    }
+
+    /// The mixes YouTube Music makes for the account (Discover Mix, Replay Mix and the like),
+    /// under the titles of the Home shelves they're on.
+    pub async fn made_for_you(&self) -> Result<Vec<(String, Vec<Collection>)>> {
+        err_if_signed_out(self)?;
+        let pages = self.browse_all("FEmusic_home", 4).await?;
+        let mut out: Vec<(String, Vec<Collection>)> = Vec::new();
+        for page in &pages {
+            let contents = page.get("contents").or(page.get("continuationContents")).unwrap_or(&Value::Null);
+            out.extend(mixes_of(&shelves_of(&json!({ "contents": contents }))));
+        }
+        Ok(out)
     }
 
     pub async fn liked_songs(&self) -> Result<Vec<Track>> {
@@ -672,6 +744,24 @@ fn follow_button(page: &Value) -> Option<&Value> {
     let mut found = Vec::new();
     walk(page.get("header")?, "subscribeButtonRenderer", &mut found);
     found.first().copied()
+}
+
+fn parse_channels(v: &Value) -> Vec<Channel> {
+    let mut items = Vec::new();
+    walk(v, "accountItem", &mut items);
+    items
+        .into_iter()
+        .map(|a| {
+            let mut ids = Vec::new();
+            walk(&a["serviceEndpoint"], "pageId", &mut ids);
+            Channel {
+                name: a.pointer("/accountName/simpleText").and_then(Value::as_str).unwrap_or_default().to_string(),
+                handle: a.pointer("/channelHandle/simpleText").and_then(Value::as_str).unwrap_or_default().to_string(),
+                page_id: ids.first().and_then(|i| i.as_str()).map(str::to_string),
+                selected: a["isSelected"].as_bool().unwrap_or(false),
+            }
+        })
+        .collect()
 }
 
 fn walk<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
@@ -949,6 +1039,24 @@ fn shelves_of(v: &Value) -> Vec<(String, Vec<Row>)> {
     out
 }
 
+/// The account's own mixes on Home's shelves. Their playlists start RDTMAK; the RDCLAK ones are
+/// YouTube Music's picks for everyone.
+fn mixes_of(shelves: &[(String, Vec<Row>)]) -> Vec<(String, Vec<Collection>)> {
+    shelves
+        .iter()
+        .filter_map(|(title, rows)| {
+            let mixes: Vec<Collection> = rows
+                .iter()
+                .filter_map(|r| match r {
+                    Row::Collection(c) if c.id.trim_start_matches("VL").starts_with("RDTMAK") => Some(c.clone()),
+                    _ => None,
+                })
+                .collect();
+            (!mixes.is_empty()).then(|| (title.clone(), mixes))
+        })
+        .collect()
+}
+
 /// Explore's moods and genres, each as a place to open.
 fn categories_of(v: &Value) -> Vec<Row> {
     let mut grids = Vec::new();
@@ -1082,6 +1190,50 @@ pub fn err_if_signed_out(yt: &YouTube) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channels_come_with_the_browsers_pick_and_brand_page_ids() {
+        let v = json!({ "data": { "actions": [{ "getMultiPageMenuAction": { "menu": { "contents": [
+            { "accountItem": {
+                "accountName": { "simpleText": "Own" }, "channelHandle": { "simpleText": "@own" },
+                "serviceEndpoint": { "selectActiveIdentityEndpoint": { "supportedTokens": [
+                    { "accountStateToken": { "hasChannel": true } } ] } } } },
+            { "accountItem": {
+                "accountName": { "simpleText": "Brand" }, "channelHandle": { "simpleText": "@brand" },
+                "isSelected": true,
+                "serviceEndpoint": { "selectActiveIdentityEndpoint": { "supportedTokens": [
+                    { "pageIdToken": { "pageId": "123" } } ] } } } }
+        ] } } }] } });
+        let all = parse_channels(&v);
+        assert_eq!(all.len(), 2);
+        assert_eq!((all[0].page_id.as_deref(), all[0].selected), (None, false));
+        assert_eq!((all[1].handle.as_str(), all[1].page_id.as_deref(), all[1].selected), ("@brand", Some("123"), true));
+    }
+
+    #[test]
+    fn made_for_you_keeps_only_the_accounts_own_mixes() {
+        let list = |id: &str| {
+            Row::Collection(Collection {
+                source: Source::YouTube,
+                kind: CollectionKind::Playlist,
+                id: id.into(),
+                title: id.into(),
+                subtitle: String::new(),
+                artist: None,
+                art: None,
+                spotify_uri: None,
+                mine: false,
+            })
+        };
+        let shelves = vec![
+            ("Fresh finds".to_string(), vec![list("VLRDTMAK5uy_discover"), list("VLLM"), list("VLRDCLAK5uy_jrock")]),
+            ("Listen together".to_string(), vec![list("VLRDCLAK5uy_station")]),
+        ];
+        let mixes = mixes_of(&shelves);
+        assert_eq!(mixes.len(), 1);
+        assert_eq!(mixes[0].0, "Fresh finds");
+        assert_eq!(mixes[0].1.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["VLRDTMAK5uy_discover"]);
+    }
 
     #[test]
     fn rotated_cookies_replace_the_old_ones_in_the_file() {

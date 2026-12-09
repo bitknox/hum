@@ -54,6 +54,9 @@ pub struct YouTubeConfig {
     pub browser: Option<String>,
     /// Turn loud songs down to the level Spotify plays at, so a mixed queue stays at one volume.
     pub even_volume: bool,
+    /// Which of the account's channels to use, by handle ("@name"). Unset, the one the browser
+    /// last picked.
+    pub channel: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -98,6 +101,7 @@ impl Default for YouTubeConfig {
             ytdl_options: None,
             browser: None,
             even_volume: true,
+            channel: None,
         }
     }
 }
@@ -113,6 +117,12 @@ fn home() -> PathBuf {
 }
 
 pub fn config_dir() -> PathBuf {
+    // Tests change settings too: each gets a folder of its own, never the real config.
+    if cfg!(test) {
+        let thread: String =
+            format!("{:?}", std::thread::current().id()).chars().filter(|c| c.is_ascii_digit()).collect();
+        return std::env::temp_dir().join(format!("hum-test-{}-{thread}", std::process::id()));
+    }
     crate::platform::config_dir()
 }
 
@@ -228,6 +238,7 @@ lrclib = true                     # ask lrclib.net when a song's service has no 
 enabled = true
 # format = "141/bestaudio"        # 141 = 256k AAC, Premium only
 # even_volume = true              # turn loud songs down to Spotify's level
+# channel = "@name"               # which of the account's channels; unset, the browser's pick
 # ytdl_options = ""               # extra yt-dlp options, comma separated key=value
 
 [spotify]
@@ -241,9 +252,8 @@ device_name = "hum"
 mod tests {
     #[test]
     fn save_keeps_comments_and_adds_missing_keys() {
-        let dir = std::env::temp_dir().join(format!("hum-cfg-test-{}", std::process::id()));
-        // SAFETY: tests in this module are the only ones touching this variable.
-        unsafe { std::env::set_var("XDG_CONFIG_HOME", &dir) };
+        let dir = super::config_dir();
+        assert!(dir.starts_with(std::env::temp_dir()));
         let _ = std::fs::remove_dir_all(&dir);
         super::save(&["spotify", "device_name"], "abc123").unwrap();
         super::save(&["theme"], "dark").unwrap();

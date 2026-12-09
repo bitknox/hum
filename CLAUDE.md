@@ -29,7 +29,8 @@ Promote by hand with a tag to ship a fix sooner.
   Cookie names and lengths are fine. The key only goes through `hum login soloist` or the hidden
   Settings field, piped to `soloist setup-api-key`; never `-k`.
 - Don't redistribute Soloist. hum downloads it from Spotify's CDN on the user's machine.
-- `←` `→` only move between places (tabs, and a service's lists). Enter goes in, Esc goes back.
+- `←` `→` move between places (tabs, and a service's lists), except on a Settings value with
+  choices, where they step through the choices. Enter goes in, Esc goes back.
 - Every visual extra has its own switch in Settings under Look. Nothing on screen animates in
   answer to a key: the screen changes at once.
 - macOS, Linux and Windows must all work. Keep platform code behind one seam.

@@ -92,6 +92,9 @@ jobs:
         run: packaging/set-version.sh "$VERSION"
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
+        env:
+          # Marks a release build, which goes by its version rather than its commit (build.rs).
+          HUM_RELEASE: "1"
       - name: Package
         shell: bash
         run: |
