@@ -320,10 +320,6 @@ body { margin: 0; background: var(--ground); }
 /* The wave between sections: the page plays like a song, the ripple a little further along at
    each line, and above the footer it has played out, like the wordmark's tail. */
 .divider { height: 32px; }
-/* The track the line plays along, so the part still to play reads as line, not a gap. It clears
-   from under the wave while the wave is up. */
-.motion .divider { background: linear-gradient(var(--line), var(--line)) left center / 100% 2px no-repeat; }
-.motion .divider[data-rung] { background-size: var(--played) 2px; }
 .divider .hum-wave__played { height: 2px; }
 .divider svg { width: 72px; height: 24px; }
 .divider path { stroke-width: 2.5; stroke-dasharray: 140; }
@@ -438,14 +434,10 @@ body { margin: 0; background: var(--ground); }
 .motion .divider .hum-wave__played { animation: fill 1s linear both paused; }
 /* The ripple draws out once its line reaches the end, and pulls back into the line before the line
    goes back, so it never hangs past a line that's shorter. */
-/* The wave lies flat in the line until it rings, then rises out of it, and settles flat again on the
-   way back: it never comes apart from the line. The stroke keeps its width while it flattens. */
-.motion .divider path {
-  stroke-dasharray: none; stroke-width: 2; vector-effect: non-scaling-stroke;
-  transform-box: view-box; transform-origin: 50% 50%; transform: scaleY(0.001);
-  transition: transform 0.25s ease-in;
-}
-.motion .divider[data-rung] path { transform: none; transition: transform 0.7s cubic-bezier(0.3, 1.45, 0.5, 1); }
+/* The wave draws in once its line has played out, and draws back on the way up. It rides the line's
+   tip (motion.ts), so it never comes apart from the line. */
+.motion .divider path { stroke-dashoffset: 140; transition: stroke-dashoffset 0.18s ease-in; }
+.motion .divider[data-rung] path { stroke-dashoffset: 0; transition: stroke-dashoffset 0.6s ease-out; }
 
 /* Each command types out a key at a time (the script sets --n), then its output shows at once and
    the next prompt comes. The cursor blinks while it waits and holds still while keys come in, as
