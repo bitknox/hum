@@ -15,7 +15,10 @@ use librespot_core::{Session, SpotifyUri};
 use librespot_metadata::{Album, Metadata};
 use librespot_protocol::extended_metadata::{BatchedEntityRequest, EntityRequest, ExtensionQuery};
 use librespot_protocol::extension_kind::ExtensionKind;
-use librespot_protocol::playlist4_external::SelectedListContent;
+use librespot_protocol::playlist4_external::{
+    Add, Delta, Item, ItemAttributes, ListAttributes, ListAttributesPartialState, ListChanges, Op, SelectedListContent,
+    UpdateListAttributes, op,
+};
 use protobuf::{EnumOrUnknown, Message};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -182,32 +185,99 @@ impl Spotify {
                 album.tracks().map(|t| t.to_uri()).collect()
             }
             CollectionKind::Playlist => {
-                let s = self.s().await?;
-                let at = |len: usize| {
-                    format!(
-                        "/playlist/v2/playlist/{}?decorate=revision,attributes,length,owner&from=0&length={len}",
-                        c.id
-                    )
-                };
-                let get = |path: String| {
-                    let s = s.clone();
-                    async move {
-                        let b = s.spclient().request(&http::Method::GET, &path, None, None).await.map_err(err)?;
-                        Ok::<_, anyhow::Error>(SelectedListContent::parse_from_bytes(&b)?)
-                    }
-                };
-                let total = get(at(1)).await?.length().max(1) as usize;
-                let all = get(at(total)).await?;
-                all.contents
-                    .items
-                    .iter()
-                    .map(|i| i.uri().to_string())
-                    .filter(|u| u.starts_with("spotify:track:"))
-                    .collect()
+                let (_, uris) = self.playlist_items(&c.id).await?;
+                uris.into_iter().filter(|u| u.starts_with("spotify:track:")).collect()
             }
         };
         let meta = self.tracks(&uris).await?;
         Ok(uris.iter().filter_map(|u| meta.get(u).cloned()).collect())
+    }
+
+    /// A playlist's revision and every item in it, in order.
+    async fn playlist_items(&self, id: &str) -> Result<(Vec<u8>, Vec<String>)> {
+        let s = self.s().await?;
+        let at = |len: usize| {
+            format!("/playlist/v2/playlist/{id}?decorate=revision,attributes,length,owner&from=0&length={len}")
+        };
+        let get = |path: String| {
+            let s = s.clone();
+            async move {
+                let b = s.spclient().request(&http::Method::GET, &path, None, None).await.map_err(err)?;
+                Ok::<_, anyhow::Error>(SelectedListContent::parse_from_bytes(&b)?)
+            }
+        };
+        let total = get(at(1)).await?.length().max(1) as usize;
+        let all = get(at(total)).await?;
+        Ok((all.revision().to_vec(), all.contents.items.iter().map(|i| i.uri().to_string()).collect()))
+    }
+
+    /// The playlists a song can be added to: the account's own and the ones it edits with
+    /// others. Whether each holds the song is found when adding.
+    pub async fn own_playlists(&self) -> Result<Vec<(Collection, bool)>> {
+        Ok(self.playlists().await?.into_iter().filter(|c| c.mine).map(|c| (c, false)).collect())
+    }
+
+    /// Adds the song to the end of a playlist. False when the playlist holds it already.
+    pub async fn add_to_playlist(&self, id: &str, uri: &str) -> Result<bool> {
+        let (revision, items) = self.playlist_items(id).await?;
+        if items.iter().any(|u| u == uri) {
+            return Ok(false);
+        }
+        let changes = self.changes(revision, vec![add_op(uri, &self.s().await?.username(), false)]);
+        let list = librespot_core::SpotifyId::from_base62(id).map_err(err)?;
+        // Sent once: a retry could add the song twice.
+        self.s().await?.spclient().post_playlist_changes(&list, &changes).await.map_err(err)?;
+        Ok(true)
+    }
+
+    /// A new playlist holding the song, at the top of the account's playlists.
+    pub async fn new_playlist(&self, name: &str, uri: &str) -> Result<Collection> {
+        let s = self.s().await?;
+        let me = s.username();
+        let id = librespot_core::SpotifyId { id: rand::random::<u128>() };
+        let attrs = Op {
+            kind: Some(EnumOrUnknown::new(op::Kind::UPDATE_LIST_ATTRIBUTES)),
+            update_list_attributes: protobuf::MessageField::some(UpdateListAttributes {
+                new_attributes: protobuf::MessageField::some(ListAttributesPartialState {
+                    values: protobuf::MessageField::some(ListAttributes {
+                        name: Some(name.to_string()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        // A list that doesn't exist yet starts from this revision; posting to it makes it.
+        let root = [&[0u8; 4][..], b"root"].concat();
+        let make = self.changes(root, vec![attrs, add_op(uri, &me, false)]);
+        s.spclient().post_playlist_changes(&id, &make).await.map_err(err)?;
+        let list = format!("spotify:playlist:{}", id.to_base62());
+        let bytes = s.spclient().get_rootlist(0, Some(1)).await.map_err(err)?;
+        let rootlist = SelectedListContent::parse_from_bytes(&bytes)?;
+        let save = self.changes(rootlist.revision().to_vec(), vec![add_op(&list, &me, true)]);
+        s.spclient().post_rootlist_changes(&save).await.map_err(err)?;
+        Ok(Collection {
+            source: Source::Spotify,
+            kind: CollectionKind::Playlist,
+            id: id.to_base62(),
+            title: name.to_string(),
+            subtitle: "Yours".into(),
+            artist: None,
+            art: None,
+            spotify_uri: None,
+            mine: true,
+        })
+    }
+
+    fn changes(&self, base: Vec<u8>, ops: Vec<Op>) -> ListChanges {
+        ListChanges {
+            base_revision: Some(base),
+            deltas: vec![Delta { ops, ..Default::default() }],
+            want_resulting_revisions: Some(true),
+            ..Default::default()
+        }
     }
 
     pub async fn search(&self, query: &str) -> Result<(Vec<Track>, Vec<Collection>)> {
@@ -413,6 +483,29 @@ fn parse_lyrics(v: &Value) -> Option<Lyrics> {
     }
     let by = l["providerDisplayName"].as_str().filter(|p| !p.is_empty()).map(String::from);
     Some(Lyrics { lines, synced, by })
+}
+
+/// Adds one item, at the end or at the top.
+fn add_op(uri: &str, me: &str, first: bool) -> Op {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    Op {
+        kind: Some(EnumOrUnknown::new(op::Kind::ADD)),
+        add: protobuf::MessageField::some(Add {
+            items: vec![Item {
+                uri: Some(uri.to_string()),
+                attributes: protobuf::MessageField::some(ItemAttributes {
+                    added_by: Some(me.to_string()),
+                    timestamp: Some(now as i64),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            add_last: Some(!first),
+            add_first: Some(first),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
 }
 
 fn err(e: librespot_core::Error) -> anyhow::Error {

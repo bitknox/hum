@@ -93,6 +93,8 @@ Also in hum:
   also play.
 - Start radio, also under `m`, fills the queue with songs like that one, as its service picks
   them. A song that's already playing carries on.
+- Add to a playlist, under `m` as well, puts the song at the end of one of your playlists or in
+  a new one. A playlist that holds the song already is marked.
 - `f` likes the song that's playing on Spotify or YouTube Music itself, so their recommendations
   learn from it. A ♥ shows while it's liked.
 - Titles too long for their column scroll after a pause.
@@ -169,7 +171,7 @@ background is, so set `theme = "light"` there if yours is light.
 | `v` | now playing | `/` | search |
 | `f` | like the song (again to unlike) | `a` | add to queue |
 | `b` | bars on and off | `d` | remove from queue |
-| `l` | lyrics on and off (in now playing) | `m` | a song's artist, album and radio |
+| `l` | lyrics on and off (in now playing) | `m` | a song's artist, album, radio, playlists |
 | `q` | quit | `R` | reload |
 | `?` | all keys | | |
 

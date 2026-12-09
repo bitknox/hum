@@ -118,6 +118,17 @@ fn main() {
             }
             Ok(())
         }),
+        ["__own", "spotify"] => block(async {
+            // How many playlists a song could go into, and that the first one's songs read. Reads only.
+            let sp = spotify::Spotify::connect().await?;
+            let all = sp.playlists().await?;
+            let own = sp.own_playlists().await?;
+            println!("{} playlists, {} of them yours or shared with you", all.len(), own.len());
+            if let Some((c, _)) = own.first() {
+                println!("the first holds {} songs", sp.collection_tracks(c).await?.len());
+            }
+            Ok(())
+        }),
         ["__artist", source, id] => block(async {
             // An artist's page as each service sends it, and a song's links. Reads only.
             let cfg = config::Config::load()?;

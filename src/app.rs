@@ -226,6 +226,16 @@ pub enum AppMsg {
     Links(MenuItem, Result<SongLinks, String>),
     /// A radio from the song: songs like it, as its service picks them.
     Radio(Track, Result<Vec<Track>, String>),
+    /// The playlists the song in the menu can be added to.
+    OwnPlaylists(String, Result<Vec<(Collection, bool)>, String>),
+    /// The song went into a playlist (true), was there already (false), or didn't.
+    /// `made`: the playlist is new.
+    AddedTo {
+        song: String,
+        list: Collection,
+        made: bool,
+        r: Result<bool, String>,
+    },
     Search(u64, Source, Result<(Vec<Track>, Vec<Collection>), String>),
     Enqueue(String, Result<Vec<Track>, String>),
     Art(String, Result<image::DynamicImage, String>),
@@ -313,6 +323,25 @@ impl Client {
             Client::Sp(c) => c.radio(id).await,
         }
     }
+    async fn own_playlists(&self, id: &str) -> Result<Vec<(Collection, bool)>> {
+        match self {
+            Client::Yt(c) => c.own_playlists(id).await,
+            Client::Sp(c) => c.own_playlists().await,
+        }
+    }
+    /// False when the playlist holds the song already.
+    async fn add_to_playlist(&self, list: &str, id: &str) -> Result<bool> {
+        match self {
+            Client::Yt(c) => c.add_to_playlist(list, id).await.map(|()| true),
+            Client::Sp(c) => c.add_to_playlist(list, id).await,
+        }
+    }
+    async fn new_playlist(&self, name: &str, id: &str) -> Result<Collection> {
+        match self {
+            Client::Yt(c) => c.new_playlist(name, id).await,
+            Client::Sp(c) => c.new_playlist(name, id).await,
+        }
+    }
     async fn links(&self, id: &str) -> Result<SongLinks> {
         match self {
             Client::Yt(c) => c.links(id).await,
@@ -327,6 +356,7 @@ pub enum MenuItem {
     Artist,
     Album,
     Radio,
+    Playlist,
 }
 
 impl MenuItem {
@@ -335,6 +365,7 @@ impl MenuItem {
             MenuItem::Artist => "Go to the artist",
             MenuItem::Album => "Go to the album",
             MenuItem::Radio => "Start radio",
+            MenuItem::Playlist => "Add to a playlist",
         }
     }
 }
@@ -344,6 +375,17 @@ pub struct SongMenu {
     pub track: Track,
     pub items: Vec<MenuItem>,
     pub sel: usize,
+    /// After "Add to a playlist": the playlists to choose from.
+    pub picker: Option<ListPicker>,
+}
+
+/// The playlists a song can go into. Row 0 makes a new one; row i + 1 is `lists[i]`.
+pub struct ListPicker {
+    /// Each with whether it holds the song already. None while they load.
+    pub lists: Option<Vec<(Collection, bool)>>,
+    pub sel: usize,
+    /// The new playlist's name, while it is typed.
+    pub naming: Option<String>,
 }
 
 impl SongMenu {
@@ -356,7 +398,8 @@ impl SongMenu {
             items.push(MenuItem::Album);
         }
         items.push(MenuItem::Radio);
-        Some(Self { track, items, sel: 0 })
+        items.push(MenuItem::Playlist);
+        Some(Self { track, items, sel: 0, picker: None })
     }
 
     /// What the item leads to, to show beside it.
@@ -365,6 +408,7 @@ impl SongMenu {
             MenuItem::Artist => &self.track.artist,
             MenuItem::Album => &self.track.album,
             MenuItem::Radio => "songs like this one",
+            MenuItem::Playlist => self.track.source.name(),
         }
     }
 }
@@ -997,6 +1041,14 @@ impl App {
     }
 
     fn choose(&mut self) {
+        if self.menu.as_ref().is_some_and(|m| m.picker.is_some()) {
+            self.pick_playlist();
+            return;
+        }
+        if self.menu.as_ref().is_some_and(|m| m.items.get(m.sel) == Some(&MenuItem::Playlist)) {
+            self.open_picker();
+            return;
+        }
         let Some(m) = self.menu.take() else { return };
         let Some(&item) = m.items.get(m.sel) else { return };
         if item == MenuItem::Radio {
@@ -1059,7 +1111,141 @@ impl App {
         self.say(Kind::Ok, format!("Radio from {}: {} songs", seed.title, thousands(n)));
     }
 
+    fn open_picker(&mut self) {
+        let Some(m) = &self.menu else { return };
+        let (src, id) = (m.track.source, m.track.id.clone());
+        let Some(client) = self.client(src) else {
+            self.menu = None;
+            self.say(Kind::Warn, format!("{} isn't connected", src.name()));
+            return;
+        };
+        if let Some(m) = &mut self.menu {
+            m.picker = Some(ListPicker { lists: None, sel: 0, naming: None });
+        }
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let r = client.own_playlists(&id).await.map_err(|e| first_line(&e));
+            let _ = tx.send(AppMsg::OwnPlaylists(id, r));
+        });
+    }
+
+    /// Enter in the picker: name a new playlist, make it, or add to the chosen one.
+    fn pick_playlist(&mut self) {
+        let Some(m) = &mut self.menu else { return };
+        let Some(p) = &mut m.picker else { return };
+        let track = m.track.clone();
+        let task = match (&p.naming, p.sel) {
+            (Some(name), _) => {
+                let name = name.trim().to_string();
+                if name.is_empty() {
+                    return;
+                }
+                let list = Collection {
+                    source: track.source,
+                    kind: CollectionKind::Playlist,
+                    id: String::new(),
+                    title: name,
+                    subtitle: String::new(),
+                    artist: None,
+                    art: None,
+                    spotify_uri: None,
+                    mine: true,
+                };
+                (list, true)
+            }
+            (None, 0) => {
+                if p.lists.is_some() {
+                    p.naming = Some(String::new());
+                }
+                return;
+            }
+            (None, i) => match p.lists.as_ref().and_then(|l| l.get(i - 1)) {
+                Some((list, true)) => {
+                    let text = format!("{} is in {} already", track.title, list.title);
+                    self.menu = None;
+                    self.say(Kind::Info, text);
+                    return;
+                }
+                Some((list, false)) => (list.clone(), false),
+                None => return,
+            },
+        };
+        self.menu = None;
+        let Some(client) = self.client(track.source) else { return };
+        let (list, made) = task;
+        self.say(Kind::Info, format!("Adding {} to {}…", track.title, list.title));
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let (list, r) = if made {
+                match client.new_playlist(&list.title, &track.id).await {
+                    Ok(l) => (l, Ok(true)),
+                    Err(e) => (list, Err(first_line(&e))),
+                }
+            } else {
+                let r = client.add_to_playlist(&list.id, &track.id).await.map_err(|e| first_line(&e));
+                (list, r)
+            };
+            let _ = tx.send(AppMsg::AddedTo { song: track.title, list, made, r });
+        });
+    }
+
+    fn on_added(&mut self, song: String, list: Collection, made: bool, r: Result<bool, String>) {
+        match r {
+            Ok(true) => {
+                let key = PageKey::Collection(list.source, list.id.clone());
+                if self.stack.contains(&key) {
+                    self.load(key);
+                } else {
+                    self.pages.remove(&key);
+                }
+                let lists = PageKey::Playlists(list.source);
+                if made && self.pages.contains_key(&lists) {
+                    self.load(lists);
+                }
+                let what = if made { "the new playlist " } else { "" };
+                self.say(Kind::Ok, format!("Added {song} to {what}{}", list.title));
+            }
+            Ok(false) => self.say(Kind::Info, format!("{song} is in {} already", list.title)),
+            Err(e) => self.say(Kind::Error, e),
+        }
+    }
+
+    fn picker_key(&mut self, k: KeyEvent) {
+        let Some(p) = self.menu.as_mut().and_then(|m| m.picker.as_mut()) else { return };
+        if let Some(name) = &mut p.naming {
+            match k.code {
+                KeyCode::Enter => self.pick_playlist(),
+                KeyCode::Esc => p.naming = None,
+                KeyCode::Backspace => {
+                    name.pop();
+                }
+                KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => name.push(c),
+                _ => {}
+            }
+            return;
+        }
+        let rows = p.lists.as_ref().map_or(1, |l| l.len() + 1);
+        match k.code {
+            KeyCode::Char('j') | KeyCode::Down => p.sel = (p.sel + 1).min(rows - 1),
+            KeyCode::Char('k') | KeyCode::Up => p.sel = p.sel.saturating_sub(1),
+            KeyCode::Char('g') | KeyCode::Home => p.sel = 0,
+            KeyCode::Char('G') | KeyCode::End => p.sel = rows - 1,
+            KeyCode::Enter => self.pick_playlist(),
+            KeyCode::Esc => {
+                if let Some(m) = &mut self.menu {
+                    m.picker = None;
+                }
+            }
+            KeyCode::Char('q') => self.quit = true,
+            _ => {}
+        }
+    }
+
     fn menu_key(&mut self, k: KeyEvent) {
+        if self.menu.as_ref().is_some_and(|m| m.picker.is_some()) {
+            self.picker_key(k);
+            return;
+        }
         let Some(m) = &mut self.menu else { return };
         match k.code {
             KeyCode::Char('j') | KeyCode::Down => m.sel = (m.sel + 1).min(m.items.len() - 1),
@@ -1710,6 +1896,13 @@ impl App {
         match msg {
             AppMsg::Input(Event::Key(k)) if k.kind != KeyEventKind::Release => self.on_key(k),
             AppMsg::Input(Event::Paste(s)) if self.settings.edit.is_some() => self.settings_paste(&s),
+            AppMsg::Input(Event::Paste(s))
+                if self.menu.as_ref().and_then(|m| m.picker.as_ref()).is_some_and(|p| p.naming.is_some()) =>
+            {
+                if let Some(name) = self.menu.as_mut().and_then(|m| m.picker.as_mut()).and_then(|p| p.naming.as_mut()) {
+                    name.push_str(s.lines().next().unwrap_or(""));
+                }
+            }
             AppMsg::Input(Event::Paste(s)) if self.search.editing => {
                 self.search.query.push_str(s.lines().next().unwrap_or(""));
             }
@@ -1717,6 +1910,18 @@ impl App {
             AppMsg::Player(e) => self.on_player(e),
             AppMsg::Media(e) => self.on_media(e),
             AppMsg::Loaded(key, r) => self.on_loaded(key, r),
+            AppMsg::OwnPlaylists(id, r) => {
+                let Some(m) = self.menu.as_mut().filter(|m| m.track.id == id) else { return };
+                match (r, &mut m.picker) {
+                    (Ok(lists), Some(p)) => p.lists = Some(lists),
+                    (Err(e), Some(_)) => {
+                        self.menu = None;
+                        self.say(Kind::Error, e);
+                    }
+                    _ => {}
+                }
+            }
+            AppMsg::AddedTo { song, list, made, r } => self.on_added(song, list, made, r),
             AppMsg::Radio(seed, r) => match r {
                 Ok(tracks) => self.start_radio(seed, tracks),
                 Err(e) => self.say(Kind::Error, e),

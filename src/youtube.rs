@@ -212,6 +212,38 @@ impl YouTube {
         Ok(page)
     }
 
+    /// The account's own playlists, the ones a song can be added to, each with whether it holds
+    /// the song already. The same list YouTube Music's "Save to playlist" shows.
+    pub async fn own_playlists(&self, video_id: &str) -> Result<Vec<(Collection, bool)>> {
+        err_if_signed_out(self)?;
+        let body = json!({ "videoIds": [video_id], "excludeWatchLater": true });
+        let v = self.post("playlist/get_add_to_playlist", body, &[]).await?;
+        Ok(parse_add_to_playlist(&v))
+    }
+
+    /// Adds the song to the end of one of the account's playlists.
+    pub async fn add_to_playlist(&self, list_id: &str, video_id: &str) -> Result<()> {
+        err_if_signed_out(self)?;
+        let body = json!({
+            "playlistId": list_id.strip_prefix("VL").unwrap_or(list_id),
+            "actions": [{ "action": "ACTION_ADD_VIDEO", "addedVideoId": video_id }],
+        });
+        let v = self.post("browse/edit_playlist", body, &[]).await?;
+        match v.get("status").and_then(Value::as_str) {
+            Some("STATUS_SUCCEEDED") => Ok(()),
+            _ => bail!("YouTube Music didn't add the song"),
+        }
+    }
+
+    /// A new private playlist holding the song.
+    pub async fn new_playlist(&self, name: &str, video_id: &str) -> Result<Collection> {
+        err_if_signed_out(self)?;
+        let body = json!({ "title": name, "description": "", "privacyStatus": "PRIVATE", "videoIds": [video_id] });
+        let v = self.post("playlist/create", body, &[]).await?;
+        let id = v.get("playlistId").and_then(Value::as_str).context("YouTube Music didn't make the playlist")?;
+        Ok(own_playlist(&format!("VL{id}"), name))
+    }
+
     /// Songs like this one: YouTube Music's radio from a song, made for the account when it is
     /// signed in.
     pub async fn radio(&self, video_id: &str) -> Result<Vec<Track>> {
@@ -575,6 +607,35 @@ fn parse_track_row(r: &Value) -> Option<Track> {
         artist_id,
         album_id,
     })
+}
+
+fn own_playlist(id: &str, title: &str) -> Collection {
+    Collection {
+        source: Source::YouTube,
+        kind: CollectionKind::Playlist,
+        id: id.to_string(),
+        title: title.to_string(),
+        subtitle: "Yours".into(),
+        artist: None,
+        art: None,
+        spotify_uri: None,
+        mine: true,
+    }
+}
+
+/// The playlists in "Save to playlist", by browse id (`VL…`), with whether each holds the song.
+fn parse_add_to_playlist(v: &Value) -> Vec<(Collection, bool)> {
+    let mut found = Vec::new();
+    walk(v, "playlistAddToOptionRenderer", &mut found);
+    found
+        .into_iter()
+        .filter_map(|r| {
+            let id = r.get("playlistId")?.as_str()?;
+            let title = text_of(r.get("title")?);
+            let has = r.get("containsSelectedVideos").and_then(Value::as_str) == Some("ALL");
+            Some((own_playlist(&format!("VL{id}"), &title), has))
+        })
+        .collect()
 }
 
 /// A song in a watch queue (`next`): a radio, or the song itself.

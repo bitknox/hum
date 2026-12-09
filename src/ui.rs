@@ -276,19 +276,32 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         f.render_widget(Clear, r);
         help(f.buffer_mut(), r, &t);
     } else if let Some(m) = &app.menu {
-        let (mw, mh) = (56, m.items.len() as u16 + 5);
+        let rows = match &m.picker {
+            None => m.items.len(),
+            Some(p) if p.naming.is_some() => 1,
+            Some(p) => p.lists.as_ref().map_or(1, |l| l.len() + 1),
+        };
+        let (mw, mh) = (56, (rows as u16 + 5).min(h.saturating_sub(4)));
         let r = Rect::new(w.saturating_sub(mw) / 2, h.saturating_sub(mh) / 2, mw, mh).intersection(area);
         f.render_widget(Clear, r);
-        song_menu(f.buffer_mut(), r, m, &t);
+        if let Some(c) = song_menu(f.buffer_mut(), r, app) {
+            f.set_cursor_position(c);
+        }
     } else if let Some(c) = cursor {
         f.set_cursor_position(c);
     }
 }
 
-/// What `m` offers for a song, over whatever is on screen.
-fn song_menu(buf: &mut Buffer, r: Rect, m: &crate::app::SongMenu, t: &Theme) {
-    pane(buf, r, t, Some(&m.track.title), None, true);
+/// What `m` offers for a song, over whatever is on screen. Returns where the text cursor goes
+/// while a new playlist's name is typed.
+fn song_menu(buf: &mut Buffer, r: Rect, app: &App) -> Option<Position> {
+    let t = &app.theme;
+    let m = app.menu.as_ref()?;
     let end = r.right() - 3;
+    if let Some(p) = &m.picker {
+        return list_picker(buf, r, app, p);
+    }
+    pane(buf, r, t, Some(&m.track.title), None, true);
     let dx = r.x + 3 + m.items.iter().map(|i| width(i.label())).max().unwrap_or(0) + 3;
     for (i, item) in m.items.iter().enumerate() {
         let y = r.y + 2 + i as u16;
@@ -300,6 +313,50 @@ fn song_menu(buf: &mut Buffer, r: Rect, m: &crate::app::SongMenu, t: &Theme) {
         put(buf, dx, y, &trunc(m.detail(*item), end.saturating_sub(dx)), end, t.dim());
     }
     hints(buf, end, r.bottom() - 2, &[("enter", "go"), ("esc", "close")], t);
+    None
+}
+
+/// The playlists a song can go into, a new one first.
+fn list_picker(buf: &mut Buffer, r: Rect, app: &App, p: &crate::app::ListPicker) -> Option<Position> {
+    let t = &app.theme;
+    let end = r.right() - 3;
+    pane(buf, r, t, Some("Add to a playlist"), None, true);
+    let y0 = r.y + 2;
+    if let Some(name) = &p.naming {
+        let x = put(buf, r.x + 3, y0, "Name  ", end, t.dim());
+        let shown = trunc(name, end.saturating_sub(x + 1));
+        let cx = put(buf, x, y0, &shown, end, t.of(t.fg));
+        hints(buf, end, r.bottom() - 2, &[("enter", "make it"), ("esc", "back")], t);
+        return Some(Position::new(cx, y0));
+    }
+    let Some(lists) = &p.lists else {
+        put(buf, r.x + 3, y0, &format!("{} Loading your playlists", app.spinner()), end, t.dim());
+        return None;
+    };
+    // Keep the chosen row in view when there are more playlists than rows.
+    let room = r.height.saturating_sub(5).max(1) as usize;
+    let offset = p.sel.saturating_sub(room - 1);
+    let rows = std::iter::once(("New playlist".to_string(), false))
+        .chain(lists.iter().map(|(c, has)| (c.title.clone(), *has)));
+    for (i, (title, has)) in rows.enumerate().skip(offset).take(room) {
+        let y = y0 + (i - offset) as u16;
+        let hot = i == p.sel;
+        if hot {
+            put(buf, r.x + 1, y, "▌", end, t.of(t.accent));
+        }
+        let note = if has { "has it" } else { "" };
+        let right = rput(buf, end, y, note, t.dim());
+        let style = if hot {
+            t.bold(t.accent)
+        } else if i == 0 {
+            t.of(t.secondary)
+        } else {
+            t.of(t.fg)
+        };
+        put(buf, r.x + 3, y, &trunc(&title, right.saturating_sub(r.x + 5)), right, style);
+    }
+    hints(buf, end, r.bottom() - 2, &[("enter", "add"), ("esc", "back")], t);
+    None
 }
 
 /// Rows of cover in the stage, and the columns that keep it square.
@@ -1202,7 +1259,7 @@ fn help(buf: &mut Buffer, r: Rect, t: &Theme) {
         ("/", Some("search")),
         ("a", Some("add to queue")),
         ("d", Some("remove from queue")),
-        ("m", Some("artist, album, radio")),
+        ("m", Some("artist, radio, playlist")),
         ("R", Some("reload")),
     ];
     let end = r.right() - 1;
@@ -1235,8 +1292,12 @@ fn status_line(buf: &mut Buffer, app: &App, r: Rect) {
     let song = matches!(page.and_then(|p| p.selected()), Some(Row::Track(_)));
     let keys: &[(&str, &str)] = if app.help {
         &[("?", "close"), ("q", "quit")]
-    } else if app.menu.is_some() {
-        &[("enter", "go"), ("esc", "close")]
+    } else if let Some(m) = &app.menu {
+        match &m.picker {
+            None => &[("enter", "go"), ("esc", "close")],
+            Some(p) if p.naming.is_some() => &[("enter", "make it"), ("esc", "back")],
+            Some(_) => &[("enter", "add"), ("esc", "back")],
+        }
     } else if app.full {
         &[
             ("v", "library"),

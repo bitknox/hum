@@ -77,6 +77,30 @@ fn slug(s: &str) -> String {
     s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
+/// The song menu's playlist picker over the open menu, or typing a new playlist's name.
+fn demo_picker(app: &mut App, naming: Option<&str>) {
+    let list = |title: &str| Collection {
+        source: Source::YouTube,
+        kind: CollectionKind::Playlist,
+        id: slug(title),
+        title: title.into(),
+        subtitle: "Yours".into(),
+        artist: None,
+        art: None,
+        spotify_uri: None,
+        mine: true,
+    };
+    let lists =
+        vec![(list("Rainy days"), false), (list("Iceland"), true), (list("Focus"), false), (list("Running"), false)];
+    if let Some(m) = &mut app.menu {
+        m.picker = Some(crate::app::ListPicker {
+            lists: Some(lists),
+            sel: if naming.is_some() { 0 } else { 1 },
+            naming: naming.map(String::from),
+        });
+    }
+}
+
 /// Sigur Rós's page, as the song menu's "Go to the artist" opens it.
 fn demo_artist(app: &mut App) {
     use crate::model::{Artist, ArtistPage};
@@ -443,6 +467,10 @@ pub fn run(dir: &Path) -> Result<()> {
     playing(&mut app, 3, PlayState::Playing, 61_000);
     app.on_key(ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('m')));
     shot("menu-120x30", &mut app, 120, 30)?;
+    demo_picker(&mut app, None);
+    shot("picker-120x30", &mut app, 120, 30)?;
+    demo_picker(&mut app, Some("Late night"));
+    shot("picker-name-120x30", &mut app, 120, 30)?;
     app.menu = None;
     demo_artist(&mut app);
     app.stack.push(PageKey::Artist(Source::YouTube, slug("Sigur Rós")));
@@ -742,6 +770,40 @@ mod tests {
         press(&mut app, KeyCode::Char('j'));
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.current_key(), &PageKey::Collection(Source::YouTube, slug("Ágætis byrjun")));
+    }
+
+    #[test]
+    fn the_playlist_picker_names_a_new_list_and_knows_where_the_song_is() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        app.demo_open(PageKey::Liked(Source::YouTube), 0);
+        press(&mut app, KeyCode::Char('m'));
+        demo_picker(&mut app, None);
+        // Iceland holds the song: choosing it says so and changes nothing.
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.menu.is_none());
+        assert!(app.status.as_ref().unwrap().text.contains("in Iceland already"));
+
+        press(&mut app, KeyCode::Char('m'));
+        demo_picker(&mut app, None);
+        press(&mut app, KeyCode::Char('g'));
+        press(&mut app, KeyCode::Enter);
+        let naming = |app: &App| app.menu.as_ref().and_then(|m| m.picker.as_ref()).and_then(|p| p.naming.clone());
+        assert_eq!(naming(&app), Some(String::new()));
+        // Every letter types, q and m included.
+        for c in "qm 1".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        assert!(!app.quit);
+        assert_eq!(naming(&app).as_deref(), Some("qm 1"));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(naming(&app), None);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.menu.as_ref().is_some_and(|m| m.picker.is_none()));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.menu.is_none());
     }
 
     #[test]
