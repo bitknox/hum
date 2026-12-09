@@ -186,9 +186,10 @@ never updates itself. `check_updates = false` in the config stops the asking.
 | `f` | like the song (again to unlike) | `a` | add to queue |
 | `b` | bars on and off | `d` | remove (press twice outside the queue) |
 | `c` | play on another Spotify device | `J` `K` | move a song down, up the queue |
-| `l` | lyrics on and off (in now playing) | `m` | a song's artist, album, radio, playlists |
+| `l` | lyrics on and off (in now playing) | `m` | a song's artist, album, radio, playlists, link |
 | `q` | quit | `R` | reload |
 | `?` | all keys | `ctrl f` | find in the list |
+| | | `y` | copy the link to a song, album, playlist or artist |
 
 Outside the queue, `d` unlikes a liked song, takes a song out of your own playlist, or deletes
 your own playlist. Each changes your account, so it asks for a second press. On Spotify, deleting

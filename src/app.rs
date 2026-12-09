@@ -380,6 +380,7 @@ pub enum MenuItem {
     Album,
     Radio,
     Playlist,
+    Link,
 }
 
 impl MenuItem {
@@ -389,6 +390,7 @@ impl MenuItem {
             MenuItem::Album => "Go to the album",
             MenuItem::Radio => "Start radio",
             MenuItem::Playlist => "Add to a playlist",
+            MenuItem::Link => "Copy the link",
         }
     }
 }
@@ -447,6 +449,7 @@ impl SongMenu {
         }
         items.push(MenuItem::Radio);
         items.push(MenuItem::Playlist);
+        items.push(MenuItem::Link);
         Some(Self { track, items, sel: 0, picker: None })
     }
 
@@ -457,6 +460,10 @@ impl SongMenu {
             MenuItem::Album => &self.track.album,
             MenuItem::Radio => "songs like this one",
             MenuItem::Playlist => self.track.source.name(),
+            MenuItem::Link => match self.track.source {
+                Source::YouTube => "music.youtube.com",
+                Source::Spotify => "open.spotify.com",
+            },
         }
     }
 }
@@ -1125,6 +1132,10 @@ impl App {
         let Some(&item) = m.items.get(m.sel) else { return };
         if item == MenuItem::Radio {
             self.fetch_radio(m.track);
+            return;
+        }
+        if item == MenuItem::Link {
+            self.copy_link(&Row::Track(m.track));
             return;
         }
         let links = SongLinks::of(&m.track);
@@ -2354,6 +2365,16 @@ impl App {
             }
             KeyCode::Char('v') => self.full = true,
             KeyCode::Char('c') => self.open_devices(),
+            KeyCode::Char('y') => {
+                let row = match self.menu_song() {
+                    Some(t) => Some(Row::Track(t)),
+                    None if !self.full => self.page().and_then(|p| p.selected()).cloned(),
+                    None => None,
+                };
+                if let Some(row) = row {
+                    self.copy_link(&row);
+                }
+            }
             KeyCode::Char('m') => match self.menu_song() {
                 Some(t) => self.menu = SongMenu::new(t),
                 None if self.full => self.say(Kind::Info, "Nothing is playing"),
@@ -2619,6 +2640,22 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn copy_link(&mut self, row: &Row) {
+        let Some(link) = row.link() else { return };
+        let name = match row {
+            Row::Track(t) => t.title.clone(),
+            Row::Collection(c) | Row::PlayContext(c) => c.title.clone(),
+            Row::Artist(a) => a.name.clone(),
+            _ => String::new(),
+        };
+        // The test build mustn't touch the clipboard.
+        let copied = if cfg!(test) { Ok(()) } else { crate::platform::copy(&link) };
+        match copied {
+            Ok(()) => self.say(Kind::Ok, format!("Copied the link to {name}")),
+            Err(e) => self.say(Kind::Error, format!("Couldn't copy the link: {}", first_line(&e))),
         }
     }
 

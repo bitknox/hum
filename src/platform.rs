@@ -283,6 +283,45 @@ fn quiet(c: &mut std::process::Command) -> &mut std::process::Command {
     c.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null())
 }
 
+// ------------------------------------------------------------ clipboard --
+
+/// Puts text on the clipboard with the system's own tool. Without one (a Linux box with no
+/// clipboard tool, or over SSH), the terminal is asked to do it, which most terminals do.
+pub fn copy(text: &str) -> Result<()> {
+    use std::io::Write;
+    #[cfg(target_os = "macos")]
+    let tools: &[&[&str]] = &[&["pbcopy"]];
+    #[cfg(windows)]
+    let tools: &[&[&str]] = &[&["clip"]];
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let tools: &[&[&str]] = if std::env::var_os("SSH_CONNECTION").is_some() {
+        &[]
+    } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        &[&["wl-copy"]]
+    } else {
+        &[&["xclip", "-selection", "clipboard"], &["xsel", "--clipboard", "--input"]]
+    };
+    for tool in tools {
+        let child = quiet(std::process::Command::new(tool[0]).args(&tool[1..]))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn();
+        let Ok(mut child) = child else { continue };
+        if let Some(mut input) = child.stdin.take() {
+            let _ = input.write_all(text.as_bytes());
+        }
+        if child.wait().is_ok_and(|s| s.success()) {
+            return Ok(());
+        }
+    }
+    use base64::Engine;
+    let code = base64::engine::general_purpose::STANDARD.encode(text);
+    let mut out = std::io::stdout();
+    write!(out, "\x1b]52;c;{code}\x07")?;
+    out.flush()?;
+    Ok(())
+}
+
 // ------------------------------------------------------------- terminal --
 
 /// Read a line from the terminal without showing it.

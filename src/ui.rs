@@ -271,7 +271,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     status_line(f.buffer_mut(), app, Rect::new(margin, h - 1, w - 2 * margin, 1));
 
     if app.help {
-        let (hw, hh) = (64, 20);
+        let (hw, hh) = (64, 21);
         let r = Rect::new(w.saturating_sub(hw) / 2, h.saturating_sub(hh) / 2, hw, hh).intersection(area);
         f.render_widget(Clear, r);
         help(f.buffer_mut(), r, &t);
@@ -1322,6 +1322,7 @@ fn help(buf: &mut Buffer, r: Rect, t: &Theme) {
         ("d", Some("remove")),
         ("J  K", Some("move in the queue")),
         ("c", Some("play on a device")),
+        ("y", Some("copy the link")),
         ("m", Some("artist, radio, playlist")),
         ("R", Some("reload")),
     ];

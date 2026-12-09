@@ -121,6 +121,39 @@ pub enum Row {
 }
 
 impl Row {
+    /// Where the song, album, playlist or artist is on its service's website.
+    pub fn link(&self) -> Option<String> {
+        let spotify = |uri: &str| {
+            let mut parts = uri.splitn(3, ':').skip(1);
+            Some(format!("https://open.spotify.com/{}/{}", parts.next()?, parts.next()?))
+        };
+        const YT: &str = "https://music.youtube.com";
+        match self {
+            Row::Track(t) => match t.source {
+                Source::YouTube => Some(format!("{YT}/watch?v={}", t.id)),
+                Source::Spotify => spotify(&t.id),
+            },
+            Row::Collection(c) | Row::PlayContext(c) => match c.source {
+                Source::Spotify => match &c.spotify_uri {
+                    Some(uri) => spotify(uri),
+                    None if c.kind == CollectionKind::Album => spotify(&format!("spotify:album:{}", c.id)),
+                    None => spotify(&format!("spotify:playlist:{}", c.id)),
+                },
+                Source::YouTube => match c.id.strip_prefix("VL") {
+                    Some(list) => Some(format!("{YT}/playlist?list={list}")),
+                    None => Some(format!("{YT}/browse/{}", c.id)),
+                },
+            },
+            Row::Artist(a) => match a.source {
+                Source::YouTube => Some(format!("{YT}/channel/{}", a.id)),
+                Source::Spotify => spotify(&format!("spotify:artist:{}", a.id)),
+            },
+            Row::Header(_) | Row::Note(_) => None,
+        }
+    }
+}
+
+impl Row {
     pub fn selectable(&self) -> bool {
         !matches!(self, Row::Header(_) | Row::Note(_))
     }
@@ -174,5 +207,43 @@ impl Lyrics {
             return None;
         }
         self.lines.iter().rposition(|l| l.at_ms.is_some_and(|t| t <= pos_ms))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_link_to_their_service() {
+        let t = |source, id: &str| Row::Track(Track { source, id: id.into(), ..Default::default() });
+        assert_eq!(t(Source::YouTube, "abc").link().unwrap(), "https://music.youtube.com/watch?v=abc");
+        assert_eq!(t(Source::Spotify, "spotify:track:xyz").link().unwrap(), "https://open.spotify.com/track/xyz");
+        let c = |source, kind, id: &str| {
+            Row::Collection(Collection {
+                source,
+                kind,
+                id: id.into(),
+                title: String::new(),
+                subtitle: String::new(),
+                artist: None,
+                art: None,
+                spotify_uri: None,
+                mine: false,
+            })
+        };
+        assert_eq!(
+            c(Source::YouTube, CollectionKind::Playlist, "VLPL1").link().unwrap(),
+            "https://music.youtube.com/playlist?list=PL1"
+        );
+        assert_eq!(
+            c(Source::YouTube, CollectionKind::Album, "MPREb_1").link().unwrap(),
+            "https://music.youtube.com/browse/MPREb_1"
+        );
+        assert_eq!(
+            c(Source::Spotify, CollectionKind::Album, "a1").link().unwrap(),
+            "https://open.spotify.com/album/a1"
+        );
+        assert_eq!(Row::Header("x".into()).link(), None);
     }
 }
