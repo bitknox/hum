@@ -108,13 +108,15 @@ other devices, to take over what the phone plays or send it elsewhere.
 
 YouTube Music songs louder than Spotify are turned down to match, so a mixed queue stays at one
 volume. Media keys work, the song shows in the system's Now Playing, and Discord shows it as your
-status while Discord is open.
+status while Discord is open. With a token from [ListenBrainz](https://listenbrainz.org),
+entered under Settings or with `hum login listenbrainz`, hum sends it what you play.
 
 The mouse works too. Clicking a tab, a list or a row goes there, a second click plays, the
 progress bar seeks, and the wheel scrolls. Shift-drag still selects text (option-drag in iTerm2).
 
 Settings turns off any of the extras: the lyrics, LRCLIB, the bars, scrolling titles, even
-volume, Discord and the mouse.
+volume, Discord and the mouse. A notification for each new song is there too, off until you
+turn it on.
 
 Covers show as images in terminals that can draw them, such as Ghostty, Kitty, WezTerm and iTerm2.
 Under 100 columns the player folds into a strip along the bottom. The colours follow the

@@ -283,6 +283,44 @@ fn quiet(c: &mut std::process::Command) -> &mut std::process::Command {
     c.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null())
 }
 
+// -------------------------------------------------------- notifications --
+
+/// Shows a notification with the system's own tool, and doesn't wait for it. The words go as
+/// arguments or the environment, never into the script.
+pub fn notify(title: &str, body: &str) {
+    #[cfg(target_os = "macos")]
+    let mut c = {
+        let mut c = std::process::Command::new("osascript");
+        c.args(["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)"])
+            .args(["-e", "end run", title, body]);
+        c
+    };
+    #[cfg(windows)]
+    let mut c = {
+        const TOAST: &str = "$ErrorActionPreference='Stop';\
+            [void][Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime];\
+            $x=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02);\
+            $t=$x.GetElementsByTagName('text');\
+            [void]$t.Item(0).AppendChild($x.CreateTextNode($env:HUM_TITLE));\
+            [void]$t.Item(1).AppendChild($x.CreateTextNode($env:HUM_BODY));\
+            $app='{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe';\
+            [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show([Windows.UI.Notifications.ToastNotification]::new($x))";
+        let mut c = std::process::Command::new("powershell");
+        c.args(["-NoProfile", "-NonInteractive", "-Command", TOAST]).env("HUM_TITLE", title).env("HUM_BODY", body);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut c = {
+        let mut c = std::process::Command::new("notify-send");
+        c.args(["-a", "hum", "--", title, body]);
+        c
+    };
+    quiet(&mut c).stdout(std::process::Stdio::null());
+    std::thread::spawn(move || {
+        let _ = c.status();
+    });
+}
+
 // ------------------------------------------------------------ clipboard --
 
 /// Puts text on the clipboard with the system's own tool. Without one (a Linux box with no

@@ -37,8 +37,10 @@ pub enum Item {
     CheckUpdates,
     EvenVolume,
     Mouse,
+    Notify,
     SearchPrefer,
     TimedLyrics,
+    ListenBrainz,
 }
 
 pub enum Line {
@@ -70,14 +72,16 @@ pub const LINES: &[Line] = &[
     Line::Item(Item::TimedLyrics),
     Line::Item(Item::Bars),
     Line::Gap,
-    Line::Header("DISCORD", None),
+    Line::Header("SHARING", None),
     Line::Item(Item::Discord),
+    Line::Item(Item::ListenBrainz),
     Line::Gap,
     Line::Header("HUM", None),
     Line::Item(Item::Version),
     Line::Item(Item::CheckUpdates),
     Line::Item(Item::Mouse),
     Line::Item(Item::SearchPrefer),
+    Line::Item(Item::Notify),
 ];
 
 pub fn items() -> Vec<Item> {
@@ -90,6 +94,7 @@ pub enum Job {
     SpotifyLogin,
     SoloistInstall,
     SoloistKey,
+    ListenBrainz,
 }
 
 /// yt-dlp browser names and how hum shows them.
@@ -120,6 +125,8 @@ pub struct Settings {
     pub spotify_name: Option<String>,
     /// The pairing code of a Spotify sign-in in progress.
     pub spotify_code: Option<String>,
+    /// Who ListenBrainz says the token belongs to, once checked.
+    pub listenbrainz_name: Option<String>,
     name_asked: bool,
 }
 
@@ -306,6 +313,10 @@ impl App {
                 };
                 View { choice: true, ..view("Found on both in search", label.to_string(), Tone::Plain) }
             }
+            Item::Notify => {
+                let label = if self.cfg.notify { "On" } else { "Off" };
+                View { choice: true, ..view("Notify on a new song", label.to_string(), Tone::Plain) }
+            }
             Item::Mouse => {
                 let label = if self.cfg.mouse { "On" } else { "Off" };
                 View { choice: true, ..view("Mouse", label.to_string(), Tone::Plain) }
@@ -322,7 +333,21 @@ impl App {
                     (true, Some(Link::Connected)) => ("On", Tone::Ok),
                     (true, _) => ("On · waiting for the Discord app", Tone::Plain),
                 };
-                View { choice: !CLIENT_ID.is_empty(), ..view("Show what's playing", label, tone) }
+                View { choice: !CLIENT_ID.is_empty(), ..view("Discord status", label, tone) }
+            }
+            Item::ListenBrainz => {
+                let mut v = match (&self.listenbrainz, &self.settings.listenbrainz_name) {
+                    _ if busy(Job::ListenBrainz) => view("ListenBrainz", "Checking the token", Tone::Busy),
+                    (None, _) => view("ListenBrainz", "Off", Tone::Plain),
+                    (Some(lb), _) if lb.rejected() => {
+                        view("ListenBrainz", "Token turned down. Enter a new one", Tone::Error)
+                    }
+                    (Some(_), Some(name)) => view("ListenBrainz", format!("Sending your listens as {name}"), Tone::Ok),
+                    (Some(_), None) => view("ListenBrainz", "Sending your listens", Tone::Ok),
+                };
+                v.action = Some("enter token");
+                v.secret = true;
+                v
             }
             Item::Version => match &self.newer {
                 Some(v) => View {
@@ -443,6 +468,7 @@ impl App {
             | Item::CheckUpdates
             | Item::EvenVolume
             | Item::Mouse
+            | Item::Notify
             | Item::SearchPrefer
             | Item::TimedLyrics
             | Item::Discord => self.cycle(item, 1),
@@ -467,6 +493,14 @@ impl App {
             Item::DeviceName => {
                 let cur = self.cfg.spotify.device_name.clone();
                 self.settings.edit = Some((Item::DeviceName, cur));
+            }
+            Item::ListenBrainz => {
+                self.settings.edit = Some((Item::ListenBrainz, String::new()));
+                let stop = if self.listenbrainz.is_some() { " Enter nothing to stop sending." } else { "" };
+                self.say(
+                    Kind::Info,
+                    format!("Paste your token from listenbrainz.org/settings and press enter. It isn't shown.{stop}"),
+                );
             }
             Item::ApiKey => {
                 if self.soloist_state == SoloistState::NotInstalled {
@@ -559,6 +593,10 @@ impl App {
                 self.cfg.lrclib = !self.cfg.lrclib;
                 self.persist(&["lrclib"], self.cfg.lrclib);
             }
+            Item::Notify => {
+                self.cfg.notify = !self.cfg.notify;
+                self.persist(&["notify"], self.cfg.notify);
+            }
             Item::Mouse => {
                 self.cfg.mouse = !self.cfg.mouse;
                 self.persist(&["mouse"], self.cfg.mouse);
@@ -638,6 +676,23 @@ impl App {
                     Ok(String::new())
                 });
             }
+            Item::ListenBrainz if text.is_empty() => {
+                if self.listenbrainz.take().is_some() {
+                    self.settings.listenbrainz_name = None;
+                    match crate::listenbrainz::save_token(None) {
+                        Ok(()) => self.say(Kind::Ok, "Stopped sending listens to ListenBrainz"),
+                        Err(e) => self.say(Kind::Error, first_line(&e)),
+                    }
+                }
+            }
+            Item::ListenBrainz => {
+                let http = self.http.clone();
+                self.run_job(Job::ListenBrainz, async move {
+                    let name = crate::listenbrainz::check(&http, &text).await?;
+                    crate::listenbrainz::save_token(Some(&text))?;
+                    Ok(name)
+                });
+            }
             _ => {}
         }
     }
@@ -681,6 +736,12 @@ impl App {
             (Job::SoloistKey, Ok(_)) => {
                 self.say(Kind::Ok, "Saved the API key");
                 self.restart_soloist();
+            }
+            (Job::ListenBrainz, Ok(name)) => {
+                self.say(Kind::Ok, format!("Sending your listens to ListenBrainz as {name}"));
+                self.settings.listenbrainz_name = Some(name);
+                self.listenbrainz = crate::listenbrainz::load_token()
+                    .map(|t| crate::listenbrainz::ListenBrainz::start(self.http.clone(), t));
             }
             (Job::SpotifyLogin, Err(e)) => {
                 self.settings.spotify_code = None;

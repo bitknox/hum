@@ -6,6 +6,7 @@ mod config;
 mod control;
 mod discord;
 mod keys;
+mod listenbrainz;
 mod lrclib;
 mod matching;
 mod media;
@@ -37,6 +38,7 @@ Usage:
   hum login spotify                    sign in to Spotify with a code
   hum soloist download                 fetch Soloist, which plays Spotify songs
   hum login soloist                    give Soloist its API key and pair it
+  hum login listenbrainz               send what you play to ListenBrainz
   hum doctor                           check that everything is set up
 
 Control the running hum:
@@ -347,6 +349,7 @@ fn main() {
         }
         ["login", "spotify"] => block(setup::login_spotify()),
         ["login", "soloist"] => setup::login_soloist(),
+        ["login", "listenbrainz"] => block(setup::login_listenbrainz()),
         ["soloist", "download"] => block(setup::soloist_download()),
         ["doctor"] => block(setup::doctor()),
         [cmd] if control::COMMANDS.contains(cmd) => block(async {

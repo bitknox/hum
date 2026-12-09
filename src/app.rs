@@ -219,6 +219,78 @@ pub struct Now {
     pub context_track: Option<Track>,
 }
 
+struct Listen {
+    id: String,
+    /// When it started playing, in seconds since 1970.
+    at: u64,
+    heard_ms: u64,
+    last: Instant,
+    pos: u64,
+    told: bool,
+    sent: bool,
+}
+
+impl Listen {
+    /// Counts how long the song has played, called once per loop. Says when it has played two
+    /// seconds, to show it in a notification and as playing now. Gives the time it started once
+    /// it's a listen: half its length played, or four minutes, as ListenBrainz and Last.fm count.
+    fn step(cur: &mut Option<Listen>, t: &Track, playing: bool, pos: u64, now: Instant) -> (bool, Option<u64>) {
+        // Played again from the start, as repeat one does.
+        let again = |l: &Listen| pos < 5_000 && pos + 10_000 < l.pos;
+        if !cur.as_ref().is_some_and(|l| l.id == t.id && !again(l)) {
+            *cur = Some(Listen { id: t.id.clone(), at: 0, heard_ms: 0, last: now, pos, told: false, sent: false });
+        }
+        let l = cur.as_mut().expect("set above");
+        if playing {
+            if l.heard_ms == 0 {
+                l.at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            }
+            // A long gap is the computer asleep, not listening.
+            l.heard_ms += now.duration_since(l.last).min(Duration::from_secs(5)).as_millis() as u64;
+        }
+        l.last = now;
+        l.pos = pos;
+        let started = !l.told && l.heard_ms >= 2_000;
+        l.told |= started;
+        let enough = t.duration_ms.map_or(240_000, |d| (d / 2).min(240_000));
+        let listened = !l.sent && t.duration_ms.is_none_or(|d| d >= 30_000) && l.heard_ms >= enough;
+        l.sent |= listened;
+        (started, listened.then_some(l.at))
+    }
+}
+
+#[cfg(test)]
+mod listen_tests {
+    use super::*;
+
+    #[test]
+    fn a_listen_is_half_the_song_played_once_and_again_on_repeat() {
+        let t = Track { id: "a".into(), duration_ms: Some(200_000), ..Default::default() };
+        let mut cur = None;
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let mut said = Vec::new();
+        let mut play = |cur: &mut Option<Listen>, s: u64, pos: u64, playing: bool| {
+            let (started, listened) = Listen::step(cur, &t, playing, pos * 1000, at(s));
+            if started {
+                said.push(format!("started {s}"));
+            }
+            if listened.is_some() {
+                said.push(format!("listened {s}"));
+            }
+        };
+        // Paused from 30 to 60 seconds, which doesn't count, then to the end.
+        for s in 0..200 {
+            play(&mut cur, s, s.min(30) + s.saturating_sub(60), !(30..60).contains(&s));
+        }
+        // Repeat one: the same song from the start is another listen.
+        for s in 200..305 {
+            play(&mut cur, s, s - 200, true);
+        }
+        assert_eq!(said, ["started 2", "listened 130", "started 202", "listened 300"]);
+    }
+}
+
 pub struct SearchState {
     pub query: String,
     pub editing: bool,
@@ -686,7 +758,7 @@ pub struct App {
     pub cfg: Config,
     pub theme: Theme,
     pub(crate) tx: UnboundedSender<AppMsg>,
-    http: reqwest::Client,
+    pub(crate) http: reqwest::Client,
     started: Instant,
 
     pub(crate) yt: Option<Arc<YouTube>>,
@@ -763,6 +835,9 @@ pub struct App {
     pub art_rect: Option<Rect>,
     media: Option<Media>,
     pub(crate) discord: Option<crate::discord::Discord>,
+    pub(crate) listenbrainz: Option<crate::listenbrainz::ListenBrainz>,
+    /// The song being listened to, for ListenBrainz and notifications.
+    listen: Option<Listen>,
     /// A newer stable hum, for Settings.
     pub(crate) newer: Option<String>,
     media_force: bool,
@@ -874,6 +949,11 @@ impl App {
             art_rect: None,
             media: None,
             discord: None,
+            // Tests never send listens.
+            listenbrainz: crate::listenbrainz::load_token()
+                .filter(|_| !cfg!(test))
+                .map(|t| crate::listenbrainz::ListenBrainz::start(reqwest::Client::new(), t)),
+            listen: None,
             newer: None,
             media_force: false,
             quit: false,
@@ -2408,6 +2488,8 @@ impl App {
             }
         }
 
+        self.follow_listen(track.as_ref().filter(|_| self.now.state != PlayState::Idle), playing, pos);
+
         if let Some(t) = track.as_ref().filter(|_| self.now.state != PlayState::Idle)
             && self.liked.as_ref().is_none_or(|(id, _)| *id != t.id)
         {
@@ -2437,6 +2519,25 @@ impl App {
                     let _ = tx.send(AppMsg::Art(url, r));
                 });
             }
+        }
+    }
+
+    fn follow_listen(&mut self, t: Option<&Track>, playing: bool, pos: u64) {
+        let Some(t) = t else {
+            self.listen = None;
+            return;
+        };
+        let (started, listened) = Listen::step(&mut self.listen, t, playing, pos, Instant::now());
+        if started {
+            if self.cfg.notify && !cfg!(test) {
+                crate::platform::notify(&t.title, &t.artist);
+            }
+            if let Some(lb) = &self.listenbrainz {
+                lb.playing_now(t);
+            }
+        }
+        if let (Some(at), Some(lb)) = (listened, &self.listenbrainz) {
+            lb.listened(t, at);
         }
     }
 

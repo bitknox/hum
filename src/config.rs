@@ -32,6 +32,7 @@ pub struct Config {
     pub keys: std::collections::HashMap<String, String>,
     /// Click and scroll. Holding shift (option on macOS) still selects text.
     pub mouse: bool,
+    pub notify: bool,
     /// A song or album found on both services in a search: "both" shows each, "spotify" or
     /// "youtube" shows only that service's.
     pub search_prefer: String,
@@ -81,6 +82,7 @@ impl Default for Config {
             colors: Default::default(),
             keys: Default::default(),
             mouse: true,
+            notify: false,
             search_prefer: "both".into(),
             lrclib: true,
         }
@@ -204,6 +206,7 @@ bars = true                       # bars under the cover that move with the soun
 discord = true                    # show what's playing in your Discord status
 check_updates = true              # say in Settings when a newer hum is out
 mouse = true                      # click and scroll; shift-drag still selects text
+notify = false                    # a system notification as each song starts
 search_prefer = "both"            # a song on both services: "both", or only "spotify" or "youtube"
 lrclib = true                     # ask lrclib.net when a song's service has no timed lyrics
 

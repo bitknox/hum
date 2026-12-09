@@ -248,6 +248,21 @@ pub fn login_soloist() -> Result<()> {
     Ok(())
 }
 
+pub async fn login_listenbrainz() -> Result<()> {
+    let token = crate::platform::read_secret(
+        "Paste your token from listenbrainz.org/settings (it won't show) and press enter: ",
+    )?;
+    if token.is_empty() {
+        crate::listenbrainz::save_token(None)?;
+        println!("No token entered. hum sends nothing to ListenBrainz.");
+        return Ok(());
+    }
+    let name = crate::listenbrainz::check(&reqwest::Client::new(), &token).await?;
+    crate::listenbrainz::save_token(Some(&token))?;
+    println!("✓ hum sends your listens to ListenBrainz as {name}. Restart hum if it's running.");
+    Ok(())
+}
+
 /// Download Soloist to `dest`. Returns its version. Prints nothing.
 pub async fn install_soloist(dest: &Path) -> Result<String> {
     let work = config::data_dir().join("soloist-download");
