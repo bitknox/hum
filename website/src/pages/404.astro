@@ -3,7 +3,7 @@ import "@fontsource-variable/figtree";
 import "@fontsource-variable/jetbrains-mono";
 import "../styles/site.css";
 import "../styles/components.css";
-import Wave from "../components/Wave.astro";
+import Footer from "../components/Footer.astro";
 
 // Cloudflare Pages answers every unknown path with this page and a 404, so a mistyped
 // `curl -f` fails instead of piping the home page into a shell.
@@ -49,9 +49,9 @@ const mark =
                 <p class="lost__hints"><b aria-hidden="true">hum</b><span><a href="/"><kbd>enter</kbd> home</a><a href="/" class="lost__back"><kbd>esc</kbd> back</a></span></p>
               </div>
             </div>
-            <Wave class="hero-wave" played="0%" />
           </section>
         </main>
+        <Footer />
       </div>
     </div>
     <script>

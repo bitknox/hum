@@ -6,6 +6,7 @@ import "../styles/components.css";
 import { Image } from "astro:assets";
 import Wave from "../components/Wave.astro";
 import CopyButton from "../components/CopyButton.astro";
+import Footer from "../components/Footer.astro";
 import hero from "../../../docs/assets/readme/hero.webp";
 import madeForYou from "../../../docs/assets/readme/made-for-you.webp";
 import narrow from "../../../docs/assets/readme/narrow.webp";
@@ -17,15 +18,7 @@ import agaetis from "../assets/agaetis-byrjun.jpg";
 // in the repo; without it the window says there are none, as hum does.
 const lrcFile = import.meta.glob<string>("../data/lyrics.lrc", { query: "?raw", import: "default", eager: true });
 const lrc = Object.values(lrcFile)[0] ?? "";
-import cargo from "../../../Cargo.toml?raw";
 
-// The newest stable release, which promote.yml moves once a week; Cargo.toml's version when
-// GitHub can't be reached. The page asks again when it loads, since a promotion doesn't rebuild it.
-const version = await fetch("https://api.github.com/repos/bitknox/hum/releases/latest")
-  .then((r) => (r.ok ? r.json() : null))
-  .then((r: { tag_name?: string } | null) => r?.tag_name?.replace(/^v/, ""))
-  .catch(() => undefined)
-  ?? cargo.match(/^version = "(.+)"/m)![1];
 // Where the window sits in a screenshot: tools/readme-shots.sh frames it 28px in, taken at 2x.
 // Until the picture loads, a block of the window's colour holds its place (see .shot img).
 const win = (img: { width: number; height: number }) =>
@@ -194,20 +187,7 @@ hum</code></pre><CopyButton /></div>
           <p class="small">Spotify needs Premium. <code>hum doctor</code> says what's missing, and <kbd class="hum-key">?</kbd> in hum lists the keys.</p>
         </section>
 
-        <footer class="footer">
-          <Wave class="divider" played="calc(100% - 104px)" />
-          <div class="row">
-            <a class="hum-header__mark" href="/" aria-label="hum, home"><svg viewBox="20 30 358 132" aria-hidden="true"><path d={mark}></path></svg></a>
-            <nav aria-label="Footer">
-              <a class="version" href={`https://github.com/bitknox/hum/releases/tag/v${version}`}>hum {version}</a>
-              <a href="https://github.com/bitknox/hum">Source</a>
-              <a href="https://github.com/bitknox/hum/issues">Issues</a>
-              <a href="https://github.com/bitknox/hum/blob/main/LICENSE">MIT licence</a>
-              <button class="keys-hint" type="button" aria-haspopup="dialog"><kbd class="hum-key">?</kbd> keys</button>
-            </nav>
-          </div>
-          <p class="small">hum isn't made by, or connected with, Spotify or Google. It uses APIs that aren't public, so a change on their side can break part of it until hum catches up.</p>
-        </footer>
+        <Footer keys />
       </div>
 
       <!-- hum's own help, for the page: the same keys work here. -->
@@ -353,16 +333,6 @@ hum</code></pre><CopyButton /></div>
         const r = el.getBoundingClientRect();
         return r.bottom > 0 && r.top < innerHeight;
       };
-      // The footer's version, in case a release was promoted since the page was built.
-      fetch("https://api.github.com/repos/bitknox/hum/releases/latest")
-        .then((r) => (r.ok ? r.json() : null))
-        .then((r: { tag_name?: string; html_url?: string } | null) => {
-          const link = document.querySelector<HTMLAnchorElement>("a.version");
-          if (!link || !r?.tag_name || !r.html_url) return;
-          link.textContent = `hum ${r.tag_name.replace(/^v/, "")}`;
-          link.href = r.html_url;
-        })
-        .catch(() => {});
 
       addEventListener("keydown", (e) => {
         const at = e.target as HTMLElement;
