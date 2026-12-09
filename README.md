@@ -78,7 +78,7 @@ Also in hum:
   then shows what Spotify plays next.
 - Covers show as real images in terminals with image support, such as Ghostty, Kitty, WezTerm
   and iTerm2.
-- Media keys work, and the song shows in the system's Now Playing (macOS and Linux).
+- Media keys work, and the song shows in the system's Now Playing.
 - Your Discord status shows what's playing, with the cover and a link to the song, while the
   Discord app is open. Settings turns it off.
 - The colours follow your terminal's theme, light or dark.
@@ -148,8 +148,8 @@ others).
 The config lives in `~/.config/hum/config.toml` (`%APPDATA%\hum\config.toml` on Windows).
 Every option is in the file with a comment, and Settings changes most of them.
 
-On Windows, media keys and the system's Now Playing don't work yet, and the theme can't follow
-the terminal's background, so set `theme = "light"` if yours is light.
+The theme follows the terminal's background. The old Windows console doesn't say what its
+background is, so set `theme = "light"` there if yours is light.
 
 ## Keys
 
