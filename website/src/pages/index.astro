@@ -176,18 +176,32 @@ const mark =
         </div>
       </section>
 
+      <div class="wrap"><Wave class="divider" played="72%" /></div>
+
       <div class="wrap">
         <section class="cli">
-          <div class="cli__text">
-            <h2 class="title">Skip from anywhere.</h2>
-            <p class="body">Another terminal, a script or a keyboard shortcut can play, pause and skip. Status bars can ask what's on. Media keys, Now Playing and Discord know too.</p>
-          </div>
-            <div class="hum-command meter"><pre><code><span class="step"><span class="c">$</span> <span class="typed">hum next</span><span class="cursor cursor--typing"></span></span>
+          <div class="split">
+            <div class="split__text">
+              <h2 class="title">Skip from anywhere.</h2>
+              <p class="body">Another terminal, a script or a keyboard shortcut can play, pause and skip. Status bars can ask what's on. Media keys, Now Playing and Discord know too.</p>
+            </div>
+            <div class="hum-command meter"><pre><code><span class="step" data-run="next"><span class="c">$</span> <span class="typed">hum next</span><span class="cursor cursor--typing"></span></span>
+<span class="step" data-run="pause"><span class="c">$</span> <span class="typed">hum pause</span><span class="cursor cursor--typing"></span></span>
 <span class="step"><span class="c">$</span> <span class="typed">hum status</span><span class="cursor cursor--typing"></span>
-<span class="out">Playing Glory Box by Portishead, 1:02 of 5:08</span></span>
-<span class="step"><span class="c">$</span> <span class="typed">hum status --json | jq -r .artist</span><span class="cursor cursor--typing"></span>
-<span class="out">Portishead</span></span>
+<span class="out">Paused on Glory Box by Portishead, <span class="at">0:07</span> of 5:08</span></span>
+<span class="step" data-run="play"><span class="c">$</span> <span class="typed">hum play</span><span class="cursor cursor--typing"></span></span>
 <span class="prompt"><span class="c">$</span> <span class="cursor"></span></span></code></pre></div>
+          </div>
+          <!-- A status bar asking hum what's on (hum status --json), as one along a screen's top edge
+               would. The terminal above drives it. -->
+          <div class="bar" role="img" aria-label="A status bar showing Glory Box by Portishead, playing in hum">
+            <span class="bar__spaces" aria-hidden="true"><i>1</i><i data-on>2</i><i>3</i></span>
+            <span class="bar__hum" data-state="playing" aria-hidden="true">
+              <svg class="bar__icon" viewBox="0 0 12 12"><path class="bar__play" d="M3 1.5v9l7.5-4.5z" /><path class="bar__pause" d="M2.5 1.5h2.5v9h-2.5zM7 1.5h2.5v9h-2.5z" /></svg>
+              <span class="bar__song">Glory Box</span><span class="bar__by">Portishead</span><span class="bar__at">0:07</span>
+            </span>
+            <span class="bar__clock" aria-hidden="true">21:30</span>
+          </div>
           <p class="small">Sign in from Settings in hum, or with <code>hum login</code>. Spotify needs Premium, and <code>hum doctor</code> says what's missing.</p>
         </section>
 
@@ -213,6 +227,35 @@ const mark =
 
     <script>
       import "../scripts/motion";
+
+      // The status bar under "Skip from anywhere": it starts on the song before, and each command the
+      // terminal runs reaches it, as hum next and hum pause would reach a real one. Without motion
+      // it stays as written: Glory Box, playing.
+      {
+        const bar = document.querySelector<HTMLElement>(".bar__hum")!;
+        const song = bar.querySelector(".bar__song")!;
+        const at = bar.querySelector(".bar__at")!;
+        const meter = document.querySelector<HTMLElement>(".cli .meter")!;
+        const clock = document.querySelector(".bar__clock")!;
+        const time = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+        const now = () => (clock.textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+        now();
+        setInterval(now, 30_000);
+        if (document.documentElement.classList.contains("motion")) {
+          let t = 171;
+          song.textContent = "Biscuit";
+          at.textContent = time(t);
+          setInterval(() => {
+            if (bar.dataset.state === "playing") at.textContent = time(++t);
+          }, 1000);
+          meter.addEventListener("run", (e) => {
+            const cmd = (e as CustomEvent<string>).detail;
+            if (cmd === "next") (song.textContent = "Glory Box"), (t = 0), (at.textContent = time(t));
+            if (cmd === "pause") meter.querySelector(".at")!.textContent = time(t);
+            bar.dataset.state = cmd === "pause" ? "paused" : "playing";
+          });
+        }
+      }
 
       // Platform tabs: the visitor's own system first, arrow keys between tabs, and one underline
       // that glides to the chosen tab and takes its width.

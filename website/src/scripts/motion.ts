@@ -104,6 +104,7 @@ function typeOut(meter: HTMLElement) {
       else
         setTimeout(() => {
           step.setAttribute("data-done", "");
+          if (step.dataset.run) meter.dispatchEvent(new CustomEvent("run", { detail: step.dataset.run }));
           setTimeout(() => run(i + 1), 500);
         }, 450);
     };
