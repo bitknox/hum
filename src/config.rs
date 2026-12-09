@@ -148,6 +148,12 @@ pub fn soloist_data_dir() -> PathBuf {
     data_dir().join("soloist")
 }
 
+/// Whether Soloist has its API key: `soloist setup-api-key` leaves `credentials/api_key` in its
+/// data folder. Only the file's existence counts; hum never reads it.
+pub fn soloist_has_key() -> bool {
+    soloist_data_dir().join("credentials").join("api_key").exists()
+}
+
 pub fn soloist_cache_dir() -> PathBuf {
     dirs::cache_dir().unwrap_or_else(|| home().join(".cache")).join("hum").join("soloist")
 }

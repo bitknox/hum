@@ -2113,8 +2113,18 @@ impl App {
 
     /// Last time's queue, its song paused where it was.
     pub(crate) fn restore(&mut self, s: crate::session::Session) {
-        let Some(t) = s.queue.current().cloned() else { return };
+        let (shuffle, repeat) = (s.shuffle.unwrap_or(s.queue.shuffle), s.repeat.unwrap_or(s.queue.repeat));
+        if let Some(m) = &mut self.media {
+            m.set_shuffle(shuffle);
+        }
+        let Some(t) = s.queue.current().cloned() else {
+            self.queue.shuffle = shuffle;
+            self.queue.repeat = repeat;
+            return;
+        };
         self.queue = s.queue;
+        self.queue.shuffle = shuffle;
+        self.queue.repeat = repeat;
         self.now.source = Some(t.source);
         self.now.state = PlayState::Paused;
         self.set_pos(s.pos_ms);
@@ -2140,12 +2150,16 @@ impl App {
         };
         let pos = if self.now.state == PlayState::Idle { 0 } else { self.position() };
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        std::hash::Hash::hash(&(queue.tracks.len(), queue.current, queue.current().map(|t| &t.id), pos / 1000), &mut h);
+        let (shuffle, repeat) = (self.queue.shuffle, self.queue.repeat);
+        std::hash::Hash::hash(
+            &(queue.tracks.len(), queue.current, queue.current().map(|t| &t.id), pos / 1000, shuffle, repeat as u8),
+            &mut h,
+        );
         let sig = std::hash::Hasher::finish(&h);
         self.saved.0 = Instant::now();
         if sig != self.saved.1 {
             self.saved.1 = sig;
-            crate::session::save(queue, pos);
+            crate::session::save(queue, pos, shuffle, repeat);
         }
     }
 

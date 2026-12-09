@@ -254,13 +254,22 @@ impl Session {
         let _ = self.ev.send(PlayerEvent::Notice(kind, text.into()));
     }
 
+    /// Soloist turns down commands until it has signed in to Spotify, so they wait until then.
     fn send(&mut self, v: Value) {
         let text = v.to_string();
         match &self.out {
-            Some(out) => {
+            Some(out) if self.logged_in => {
                 let _ = out.send(text);
             }
-            None => self.pending.push(text),
+            _ => self.pending.push(text),
+        }
+    }
+
+    fn flush(&mut self) {
+        if let Some(out) = &self.out {
+            for text in std::mem::take(&mut self.pending) {
+                let _ = out.send(text);
+            }
         }
     }
 
@@ -305,7 +314,11 @@ impl Session {
                     if code == Some(10) {
                         bail!("This Soloist build has expired");
                     }
-                    bail!("Soloist stopped (exit {}). See ~/.local/share/hum/soloist.log", code.map(|c| c.to_string()).unwrap_or("signal".into()));
+                    bail!(
+                        "Soloist stopped (exit {}). See {}",
+                        code.map(|c| c.to_string()).unwrap_or("signal".into()),
+                        config::data_dir().join("soloist.log").display()
+                    );
                 }
             }
         }
@@ -372,14 +385,11 @@ impl Session {
                 }
             }
         });
+        // The one question Soloist answers before it has signed in. The rest waits for that.
+        let _ = out_tx.send(cmd("get_auth_state").to_string());
         self.out = Some(out_tx);
-        self.send(cmd("get_auth_state"));
-        self.send(cmd("get_state"));
-        for text in std::mem::take(&mut self.pending) {
-            if let Some(out) = &self.out {
-                let _ = out.send(text);
-            }
-        }
+        self.logged_in = false;
+        self.pending.insert(0, cmd("get_state").to_string());
     }
 
     fn handle_cmd(&mut self, c: Cmd) {
@@ -424,7 +434,7 @@ impl Session {
                 json!({ "type": "command", "command": "set_repeat_track", "enabled": track })
             }
         };
-        if self.out.is_none() && self.pending.is_empty() {
+        if !self.logged_in && self.pending.is_empty() {
             self.notice(Kind::Info, "Spotify is still starting; this plays once it's ready.");
         }
         self.send(v);
@@ -447,8 +457,11 @@ impl Session {
         if let Some(li) = v["logged_in"].as_bool() {
             if li && !self.logged_in {
                 self.logged_in = true;
+                self.flush();
                 let _ = self.ev.send(PlayerEvent::SpotifyReady);
-            } else if !li && kind.contains("auth") {
+            } else if !li && self.logged_in && kind.contains("auth") {
+                // Signed out after being signed in. While starting, Soloist says it isn't signed in
+                // yet; a Soloist that was never paired says "waiting for login" instead.
                 self.logged_in = false;
                 self.state(SoloistState::NeedsPairing);
                 let d = self.device.clone();
@@ -586,6 +599,61 @@ fn strip_ansi(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session with no Soloist and no log file, and what it sends and reports.
+    fn session() -> (Session, mpsc::UnboundedReceiver<PlayerEvent>, mpsc::UnboundedReceiver<String>) {
+        let (ev, events) = mpsc::unbounded_channel();
+        let (out, sent) = mpsc::unbounded_channel();
+        let s = Session {
+            ev,
+            device: "hum".into(),
+            out: Some(out),
+            pending: Vec::new(),
+            log: None,
+            logged_in: false,
+            expect: None,
+            started: false,
+            ended_sent: false,
+            playing: false,
+            pos_ms: 0,
+            pos_at: Instant::now(),
+            last_uri: None,
+        };
+        (s, events, sent)
+    }
+
+    fn alarms(events: &mut mpsc::UnboundedReceiver<PlayerEvent>) -> usize {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|e| {
+                matches!(
+                    e,
+                    PlayerEvent::Notice(Kind::Warn | Kind::Error, _) | PlayerEvent::Soloist(SoloistState::NeedsPairing)
+                )
+            })
+            .count()
+    }
+
+    #[test]
+    fn commands_wait_until_soloist_has_signed_in() {
+        let (mut s, mut events, mut sent) = session();
+        s.handle_cmd(Cmd::Volume(40));
+        s.handle_event(&json!({ "type": "auth_state", "logged_in": false }));
+        assert!(sent.try_recv().is_err());
+        assert_eq!(alarms(&mut events), 0, "starting up is not a sign-out");
+
+        s.handle_event(&json!({ "type": "auth_state", "logged_in": true }));
+        assert!(sent.try_recv().unwrap().contains("set_volume"));
+        s.handle_cmd(Cmd::Pause);
+        assert!(sent.try_recv().unwrap().contains("pause"));
+    }
+
+    #[test]
+    fn signing_out_after_signing_in_asks_to_pair_again() {
+        let (mut s, mut events, _sent) = session();
+        s.handle_event(&json!({ "type": "auth_state", "logged_in": true }));
+        s.handle_event(&json!({ "type": "auth_state", "logged_in": false }));
+        assert_eq!(alarms(&mut events), 2);
+    }
 
     #[test]
     fn reads_port_from_coloured_line() {
