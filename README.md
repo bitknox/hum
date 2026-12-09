@@ -86,7 +86,8 @@ Also in hum:
   output, so on macOS the first song asks to let your terminal record system audio. Linux needs
   `parec` (pulseaudio-utils, or PipeWire's Pulse support).
 - Now playing (`v`) shows the lyrics beside the cover, timed to the song when Spotify has them
-  synced. `l` and `b` there switch lyrics and bars on and off, and hum remembers.
+  synced. They glide to each new line. `l` there switches lyrics on and off, `b` anywhere does
+  the same for the bars, and hum remembers.
 - `f` likes the song that's playing on Spotify or YouTube Music itself, so their recommendations
   learn from it. A ♥ shows while it's liked.
 - Titles too long for their column scroll after a pause.
@@ -162,7 +163,8 @@ the terminal's background, so set `theme = "light"` if yours is light.
 | `r` | repeat | `esc` | back |
 | `v` | now playing | `/` | search |
 | `f` | like the song (again to unlike) | `a` | add to queue |
-| `l` `b` | lyrics, bars (in now playing) | `d` | remove from queue |
+| `b` | bars on and off | `d` | remove from queue |
+| `l` | lyrics on and off (in now playing) | | |
 | `q` | quit | `R` | reload |
 | `?` | all keys | | |
 

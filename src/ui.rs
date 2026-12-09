@@ -12,6 +12,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::Clear;
+use std::time::{Duration, Instant};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 fn width(s: &str) -> u16 {
@@ -586,20 +587,45 @@ fn full_view(f: &mut Frame, app: &mut App) {
 /// Below this width now playing has no room beside the cover for lyrics.
 const LYRICS_MIN_W: u16 = 100;
 
+/// How the lyrics move between lines: they glide up a row at a time, slowing as they arrive, and
+/// the line that was sung steps down to plain before going dim. Kept between frames.
+#[derive(Default)]
+pub struct LyricMotion {
+    /// The song these belong to; a new song starts still.
+    id: String,
+    /// The top row on screen, on its way to where the sung line wants it.
+    top: Option<usize>,
+    /// Rows moved in this glide, and when the last one moved.
+    steps: u32,
+    stepped_at: Option<Instant>,
+    /// The sung line, and the one before it while it fades.
+    line: Option<usize>,
+    fading: Option<(usize, Instant)>,
+}
+
+/// A glide moves its first row at once (with the singer), then each next row a little later.
+fn glide_gap(steps: u32) -> Duration {
+    Duration::from_millis(50 + 25 * steps as u64)
+}
+/// Further than this, the lyrics jump: a seek, not the next line.
+const GLIDE_MAX: usize = 6;
+/// How long the line just sung stays plain before it goes dim.
+const FADE: Duration = Duration::from_millis(200);
+
 /// The song's words. Timed lyrics keep the sung line bold and in the upper middle; untimed ones
 /// scroll along with the song.
-fn lyrics_pane(buf: &mut Buffer, app: &App, r: Rect) {
+fn lyrics_pane(buf: &mut Buffer, app: &mut App, r: Rect) {
     use crate::app::LyricsState;
-    let t = &app.theme;
+    let t = app.theme;
     let right = r.right();
     let note = |buf: &mut Buffer, s: &str| {
         put(buf, r.x, r.y + r.height / 3, s, right, t.dim());
     };
-    let l = match app.lyrics.as_ref().map(|(_, s)| s) {
-        None | Some(LyricsState::Loading) => return note(buf, "Looking for lyrics…"),
-        Some(LyricsState::None) => return note(buf, "No lyrics for this song."),
-        Some(LyricsState::Failed(e)) => return note(buf, &format!("No lyrics: {e}")),
-        Some(LyricsState::Found(l)) => l,
+    let (id, l) = match app.lyrics.as_ref() {
+        None | Some((_, LyricsState::Loading)) => return note(buf, "Looking for lyrics…"),
+        Some((_, LyricsState::None)) => return note(buf, "No lyrics for this song."),
+        Some((_, LyricsState::Failed(e))) => return note(buf, &format!("No lyrics: {e}")),
+        Some((id, LyricsState::Found(l))) => (id, l),
     };
     // Wrap each line to the pane, remembering which line every row came from.
     let rows: Vec<(usize, String)> = l
@@ -612,7 +638,7 @@ fn lyrics_pane(buf: &mut Buffer, app: &App, r: Rect) {
     let h = r.height.saturating_sub(if credit.is_some() { 2 } else { 0 }) as usize;
     let pos = app.position();
     let now = l.line_at(pos);
-    let top = match now {
+    let target = match now {
         Some(cur) => {
             let at = rows.iter().position(|(i, _)| *i == cur).unwrap_or(0);
             at.saturating_sub(h * 2 / 5)
@@ -624,10 +650,57 @@ fn lyrics_pane(buf: &mut Buffer, app: &App, r: Rect) {
             (rows.len().saturating_sub(h) as f64 * frac.clamp(0.0, 1.0)) as usize
         }
     };
-    let top = top.min(rows.len().saturating_sub(h));
+    let target = target.min(rows.len().saturating_sub(h));
+    // Draw again the moment the next line is due, so it lands with the singer.
+    if app.now.state == PlayState::Playing
+        && let Some(next) = l.lines.iter().filter_map(|x| x.at_ms).find(|at| *at > pos)
+    {
+        want_frame(Duration::from_millis(next - pos));
+    }
+
+    let motion = app.cfg.lyrics_motion;
+    let m = &mut app.lyric_motion;
+    if m.id != *id {
+        *m = LyricMotion { id: id.clone(), ..Default::default() };
+    }
+    if now != m.line {
+        // Only the next line fades the last one out; a seek changes at once.
+        m.fading = match (m.line, now) {
+            (Some(was), Some(cur)) if motion && cur == was + 1 => Some((was, Instant::now())),
+            _ => None,
+        };
+        m.line = now;
+    }
+    let top = match m.top {
+        Some(shown) if motion && shown != target && shown.abs_diff(target) <= GLIDE_MAX => {
+            let since = m.stepped_at.map_or(Duration::MAX, |at| at.elapsed());
+            let mut shown = shown;
+            if m.steps == 0 || since >= glide_gap(m.steps) {
+                shown = if target > shown { shown + 1 } else { shown - 1 };
+                m.steps += 1;
+                m.stepped_at = Some(Instant::now());
+            }
+            if shown != target {
+                want_frame(glide_gap(m.steps).saturating_sub(m.stepped_at.map_or(Duration::ZERO, |at| at.elapsed())));
+            }
+            shown
+        }
+        _ => target,
+    };
+    if top == target {
+        m.steps = 0;
+    }
+    m.top = Some(top);
+    let fading = m.fading.and_then(|(line, at)| {
+        let left = FADE.checked_sub(at.elapsed())?;
+        want_frame(left);
+        Some(line)
+    });
+
     for (n, (i, text)) in rows.iter().skip(top).take(h).enumerate() {
         let style = match now {
             Some(cur) if *i == cur => t.bold(t.fg),
+            _ if fading == Some(*i) => t.of(t.fg),
             Some(cur) if *i < cur => t.dim(),
             _ => t.of(t.fg),
         };
@@ -1073,7 +1146,8 @@ fn help(buf: &mut Buffer, r: Rect, t: &Theme) {
         ("r", Some("repeat")),
         ("f", Some("like the song")),
         ("v", Some("now playing")),
-        ("l  b", Some("lyrics / bars in v")),
+        ("b", Some("bars on / off")),
+        ("l", Some("lyrics on / off in v")),
         ("q", Some("quit")),
     ];
     let rightc: &[(&str, Option<&str>)] = &[
