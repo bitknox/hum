@@ -386,6 +386,81 @@ pub async fn ipc_connect(path: &Path) -> std::io::Result<(IpcReader, IpcWriter)>
     Ok((Box::new(r), Box::new(w)))
 }
 
+/// Where a running hum takes commands from `hum next` and the like: a socket in hum's data
+/// folder, which only its user can open, or a named pipe on Windows.
+pub fn control_path() -> PathBuf {
+    #[cfg(windows)]
+    return PathBuf::from(format!(r"\\.\pipe\hum-control-{}", std::env::var("USERNAME").unwrap_or_default()));
+    #[cfg(not(windows))]
+    data_dir().join("hum.sock")
+}
+
+/// The commands endpoint, held by one hum at a time.
+pub struct ControlListener {
+    #[cfg(unix)]
+    l: tokio::net::UnixListener,
+    #[cfg(windows)]
+    next: tokio::net::windows::named_pipe::NamedPipeServer,
+}
+
+impl ControlListener {
+    /// Takes the endpoint. Fails when another hum holds it.
+    pub async fn bind() -> std::io::Result<Self> {
+        let path = control_path();
+        #[cfg(unix)]
+        {
+            if ipc_connect(&path).await.is_ok() {
+                return Err(std::io::Error::new(std::io::ErrorKind::AddrInUse, "another hum is running"));
+            }
+            // Left by a hum that didn't close cleanly.
+            let _ = std::fs::remove_file(&path);
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+                make_private_dir(dir);
+            }
+            let l = tokio::net::UnixListener::bind(&path)?;
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+            Ok(Self { l })
+        }
+        #[cfg(windows)]
+        {
+            let next = tokio::net::windows::named_pipe::ServerOptions::new()
+                .first_pipe_instance(true)
+                .reject_remote_clients(true)
+                .create(&path)?;
+            Ok(Self { next })
+        }
+    }
+
+    /// The next command's connection.
+    pub async fn accept(&mut self) -> std::io::Result<(IpcReader, IpcWriter)> {
+        #[cfg(unix)]
+        {
+            let (stream, _) = self.l.accept().await?;
+            let (r, w) = tokio::io::split(stream);
+            Ok((Box::new(r), Box::new(w)))
+        }
+        #[cfg(windows)]
+        {
+            // A pipe instance serves one client; the next waits in a fresh one.
+            self.next.connect().await?;
+            let fresh = tokio::net::windows::named_pipe::ServerOptions::new()
+                .reject_remote_clients(true)
+                .create(control_path())?;
+            let stream = std::mem::replace(&mut self.next, fresh);
+            let (r, w) = tokio::io::split(stream);
+            Ok((Box::new(r), Box::new(w)))
+        }
+    }
+}
+
+/// Lets the next hum take the commands endpoint, once this one is done with it.
+pub fn release_control() {
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(control_path());
+}
+
 /// Where the Discord app may be listening, most likely first: discord-ipc-0
 /// to 9 in the runtime or temp folder (and the Flatpak and Snap folders
 /// inside it on Linux), or named pipes on Windows.

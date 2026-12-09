@@ -3,6 +3,7 @@
 mod app;
 mod bars;
 mod config;
+mod control;
 mod discord;
 mod media;
 mod model;
@@ -33,6 +34,11 @@ Usage:
   hum soloist download                 fetch Soloist, which plays Spotify songs
   hum login soloist                    give Soloist its API key and pair it
   hum doctor                           check that everything is set up
+
+Control the running hum:
+  hum play | pause | toggle            play, pause, or whichever it isn't doing
+  hum next | prev                      the next or previous song
+  hum status [--json]                  what's playing
 
 Config: ~/.config/hum/config.toml";
 
@@ -223,6 +229,18 @@ fn main() {
         ["login", "soloist"] => setup::login_soloist(),
         ["soloist", "download"] => block(setup::soloist_download()),
         ["doctor"] => block(setup::doctor()),
+        [cmd] if control::COMMANDS.contains(cmd) => block(async {
+            let v = control::send(cmd).await?;
+            if *cmd == "status" {
+                println!("{}", control::describe(&v));
+            }
+            Ok(())
+        }),
+        ["previous"] => block(async { control::send("prev").await.map(|_| ()) }),
+        ["status", "--json"] => block(async {
+            println!("{}", control::send("status").await?);
+            Ok(())
+        }),
         ["-h" | "--help" | "help"] => {
             println!("{USAGE}");
             Ok(())

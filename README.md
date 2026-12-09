@@ -180,6 +180,12 @@ background is, so set `theme = "light"` there if yours is light.
 `←` and `→` only ever move between places: the tabs, and the lists inside the YouTube Music
 and Spotify tabs. Nothing else takes them over.
 
+## From outside
+
+`hum play`, `hum pause`, `hum toggle`, `hum next` and `hum prev` control the hum that's running,
+from another terminal, a script or a keyboard shortcut. `hum status` says what's playing, and
+`hum status --json` says it for status bars.
+
 ## How it works
 
 YouTube Music. You sign in to YouTube Music in a browser window that only hum uses, and hum keeps

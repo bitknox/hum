@@ -831,6 +831,23 @@ mod tests {
     }
 
     #[test]
+    fn commands_from_outside_answer_with_whats_playing() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        assert_eq!(app.on_control("status")["state"], "stopped");
+        assert!(app.on_control("dance")["error"].as_str().unwrap().contains("dance"));
+        playing(&mut app, 3, PlayState::Paused, 61_000);
+        let v = app.on_control("status");
+        assert_eq!(v["state"], "paused");
+        assert_eq!(v["title"], "Archangel");
+        assert_eq!(v["position_ms"], 61_000);
+        assert_eq!(crate::control::describe(&v), "Paused on Archangel by Burial, 1:01 of 3:58");
+        // Pause on something paused changes nothing.
+        assert_eq!(app.on_control("pause")["state"], "paused");
+    }
+
+    #[test]
     fn a_radio_from_the_playing_song_queues_behind_it_without_a_restart() {
         let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let _g = _rt.enter();

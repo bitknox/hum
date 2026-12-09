@@ -226,6 +226,8 @@ pub enum AppMsg {
     Links(MenuItem, Result<SongLinks, String>),
     /// A radio from the song: songs like it, as its service picks them.
     Radio(Track, Result<Vec<Track>, String>),
+    /// A command from `hum next` and the like, answered with the playing state as JSON.
+    Control(String, tokio::sync::oneshot::Sender<String>),
     /// The playlists the song in the menu can be added to.
     OwnPlaylists(String, Result<Vec<(Collection, bool)>, String>),
     /// The song went into a playlist (true), was there already (false), or didn't.
@@ -1539,6 +1541,43 @@ impl App {
         }
     }
 
+    /// Carries out a command from outside and says what's playing after it.
+    pub(crate) fn on_control(&mut self, cmd: &str) -> serde_json::Value {
+        match cmd {
+            "play" if self.now.state != PlayState::Playing => self.toggle(),
+            "pause" => self.pause(),
+            "toggle" => self.toggle(),
+            "next" => self.next(),
+            "prev" => self.prev(),
+            "play" | "status" => {}
+            _ => return serde_json::json!({ "error": format!("hum doesn't know the command {cmd:?}") }),
+        }
+        self.state_json()
+    }
+
+    /// What's playing, for `hum status`.
+    pub(crate) fn state_json(&self) -> serde_json::Value {
+        let state = match self.now.state {
+            PlayState::Idle => "stopped",
+            PlayState::Loading => "loading",
+            PlayState::Playing => "playing",
+            PlayState::Paused => "paused",
+        };
+        let mut v = serde_json::json!({ "state": state });
+        if let Some(t) = self.current_track().filter(|_| self.now.state != PlayState::Idle) {
+            v["title"] = t.title.clone().into();
+            v["artist"] = t.artist.clone().into();
+            v["album"] = t.album.clone().into();
+            v["source"] = t.source.name().into();
+            v["id"] = t.id.clone().into();
+            v["position_ms"] = self.position().into();
+            if let Some(d) = t.duration_ms {
+                v["duration_ms"] = d.into();
+            }
+        }
+        v
+    }
+
     /// Last time's queue, its song paused where it was.
     pub(crate) fn restore(&mut self, s: crate::session::Session) {
         let Some(t) = s.queue.current().cloned() else { return };
@@ -1992,6 +2031,10 @@ impl App {
                     }
                     _ => {}
                 }
+            }
+            AppMsg::Control(cmd, reply) => {
+                let answer = self.on_control(&cmd);
+                let _ = reply.send(answer.to_string());
             }
             AppMsg::AddedTo { song, list, made, r } => self.on_added(song, list, made, r),
             AppMsg::Radio(seed, r) => match r {
@@ -2586,8 +2629,13 @@ pub async fn run(
     mut rx: mpsc::UnboundedReceiver<AppMsg>,
 ) -> Result<()> {
     let _ = config::data_dir();
-    let mut app = App::new(cfg, theme, auto_light, picker, tx);
+    let control = crate::platform::ControlListener::bind().await.ok();
+    let owns_control = control.is_some();
+    let mut app = App::new(cfg, theme, auto_light, picker, tx.clone());
     app.start();
+    if let Some(l) = control {
+        crate::control::serve(l, tx);
+    }
     loop {
         app.sync();
         terminal.draw(|f| crate::ui::draw(f, &mut app))?;
@@ -2610,6 +2658,9 @@ pub async fn run(
         }
     }
     app.save_session(true);
+    if owns_control {
+        crate::platform::release_control();
+    }
     if app.volume != app.cfg.volume {
         let _ = config::save(&["volume"], app.volume as i64);
     }
