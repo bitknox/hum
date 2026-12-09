@@ -279,6 +279,161 @@ pub fn discord_ipc_paths() -> Vec<PathBuf> {
     }
 }
 
+// --------------------------------------------------------------- sound --
+
+/// Listens to what the computer plays while it lives; dropping it stops listening.
+pub struct Listening {
+    #[cfg(any(target_os = "macos", windows))]
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    #[cfg(all(unix, not(target_os = "macos")))]
+    child: std::process::Child,
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        #[cfg(any(target_os = "macos", windows))]
+        drop(self.stop.take());
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// Hear the system's sound output as mono samples, handed to `feed` with the sample rate.
+/// macOS taps the output with Core Audio (it asks once to allow audio recording), Windows uses
+/// WASAPI loopback and Linux reads the default monitor source with parec.
+#[cfg(any(target_os = "macos", windows))]
+pub fn listen(mut feed: impl FnMut(&[f32], u32) + Send + 'static) -> Result<Listening> {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let (ready, started) = std::sync::mpsc::channel::<Result<(), String>>();
+    // The stream isn't Send on every platform, so it lives and dies on its own thread.
+    std::thread::spawn(move || {
+        let run = || -> Result<cpal::Stream, String> {
+            let dev = cpal::default_host().default_output_device().ok_or("no sound output")?;
+            let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
+            let (rate, ch) = (cfg.sample_rate(), cfg.channels().max(1) as usize);
+            let mut mono = Vec::new();
+            let stream = dev
+                .build_input_stream::<f32, _, _>(
+                    cfg.config(),
+                    move |d: &[f32], _| {
+                        mono.clear();
+                        mono.extend(d.chunks(ch).map(|f| f.iter().sum::<f32>() / ch as f32));
+                        feed(&mono, rate);
+                    },
+                    |_| {},
+                    None,
+                )
+                .map_err(|e| e.to_string())?;
+            stream.play().map_err(|e| e.to_string())?;
+            Ok(stream)
+        };
+        match run() {
+            Ok(stream) => {
+                let _ = ready.send(Ok(()));
+                // Wait for the Listening to drop; recv fails then.
+                let _ = stopped.recv();
+                drop(stream);
+            }
+            Err(e) => {
+                let _ = ready.send(Err(e));
+            }
+        }
+    });
+    match started.recv() {
+        Ok(Ok(())) => Ok(Listening { stop: Some(stop) }),
+        Ok(Err(e)) => anyhow::bail!("couldn't listen to the sound output: {e}"),
+        Err(_) => anyhow::bail!("couldn't listen to the sound output"),
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn listen(mut feed: impl FnMut(&[f32], u32) + Send + 'static) -> Result<Listening> {
+    use std::io::Read;
+    const RATE: u32 = 44100;
+    let mut child = std::process::Command::new("parec")
+        .args(["--device=@DEFAULT_MONITOR@", "--format=float32le", "--channels=1", "--latency-msec=20"])
+        .arg(format!("--rate={RATE}"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|_| anyhow::anyhow!("the bars need parec. {}", install_hint("parec")))?;
+    let mut out = child.stdout.take().ok_or_else(|| anyhow::anyhow!("no output from parec"))?;
+    std::thread::spawn(move || {
+        let mut bytes = [0u8; 4096];
+        // A read can end partway through a sample; the rest comes with the next one.
+        let mut pending: Vec<u8> = Vec::with_capacity(4100);
+        let mut samples = Vec::with_capacity(1024);
+        while let Ok(n) = out.read(&mut bytes) {
+            if n == 0 {
+                break;
+            }
+            pending.extend_from_slice(&bytes[..n]);
+            let whole = pending.len() - pending.len() % 4;
+            samples.clear();
+            samples.extend(pending[..whole].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+            pending.drain(..whole);
+            feed(&samples, RATE);
+        }
+    });
+    Ok(Listening { child })
+}
+
+// ------------------------------------------------------- sign-in window --
+
+/// Flags that keep a Chrome profile's cookies away from the system keychain, so a headless start
+/// of the same profile can read what the window saved without asking for keychain access.
+pub fn chromium_store_args() -> &'static [&'static str] {
+    #[cfg(target_os = "macos")]
+    return &["--use-mock-keychain"];
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return &["--password-store=basic"];
+    #[cfg(windows)]
+    return &[];
+}
+
+/// Chrome-family browsers that can open hum's sign-in window, best first. Only ones installed.
+pub fn chromium_browsers() -> Vec<PathBuf> {
+    let mut c: Vec<PathBuf> = Vec::new();
+    #[cfg(target_os = "macos")]
+    for app in ["Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium", "Vivaldi", "Arc"] {
+        let bin = format!("{app}.app/Contents/MacOS/{app}");
+        c.push(Path::new("/Applications").join(&bin));
+        if let Some(home) = dirs::home_dir() {
+            c.push(home.join("Applications").join(&bin));
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    for name in [
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+        "microsoft-edge",
+        "brave-browser",
+        "vivaldi",
+    ] {
+        if let Some(dirs) = std::env::var_os("PATH") {
+            c.extend(std::env::split_paths(&dirs).map(|d| d.join(name)));
+        }
+    }
+    #[cfg(windows)]
+    for root in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+        if let Some(r) = std::env::var_os(root) {
+            let r = PathBuf::from(r);
+            c.push(r.join(r"Google\Chrome\Application\chrome.exe"));
+            c.push(r.join(r"Microsoft\Edge\Application\msedge.exe"));
+            c.push(r.join(r"BraveSoftware\Brave-Browser\Application\brave.exe"));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    c.into_iter().filter(|p| p.is_file() && seen.insert(p.clone())).collect()
+}
+
 // -------------------------------------------------------------- install --
 
 /// How to install one of hum's helpers (mpv, yt-dlp, deno) here.

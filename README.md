@@ -13,6 +13,8 @@
 Liked songs, playlists, albums and Made For You, side by side. One queue, one search, album art in the terminal.
 </p>
 
+<p><a href="https://humtui.dev">humtui.dev</a></p>
+
 <p>
 <a href="#install">Install</a>
 &nbsp;·&nbsp;
@@ -30,7 +32,7 @@ Liked songs, playlists, albums and Made For You, side by side. One queue, one se
 
 <br>
 
-<img src="docs/assets/readme/hero.webp" width="884" alt="hum in a wide terminal: the cover of Mezzanine by Massive Attack on the left with Teardrop playing from Spotify, and Spotify's liked songs on the right">
+<img src="docs/assets/readme/hero.webp" width="884" alt="hum in a wide terminal: the cover of Ágætis byrjun by Sigur Rós on the left with Svefn-g-englar playing from Spotify, and Spotify's liked songs on the right">
 
 <sub>Real songs and covers. The album art belongs to the artists and their labels.</sub>
 
@@ -46,7 +48,7 @@ developers. There is no hum account and no server. Your sign-ins stay in files o
 <table>
   <tr>
     <td width="33%" align="center" valign="top">
-      <img src="docs/assets/readme/now-playing.webp" width="260" alt="The now playing view: the Kid A cover large in the middle, the song, its progress and the volume">
+      <img src="docs/assets/readme/now-playing.webp" width="260" alt="The now playing view: the Dummy cover large in the middle, Glory Box by Portishead, its progress and the volume">
       <br><br>
       <b>Now playing</b>
       <br>
@@ -80,8 +82,15 @@ Also in hum:
 - Your Discord status shows what's playing, with the cover and a link to the song, while the
   Discord app is open. Settings turns it off.
 - The colours follow your terminal's theme, light or dark.
-- Titles too long for their column scroll after a pause, and the tab underline glides between
-  tabs. Settings turns either off.
+- Bars under the cover move with the music, like cava. They listen to your computer's sound
+  output, so on macOS the first song asks to let your terminal record system audio. Linux needs
+  `parec` (pulseaudio-utils, or PipeWire's Pulse support).
+- Now playing (`v`) shows the lyrics beside the cover, timed to the song when Spotify has them
+  synced. `l` and `b` there switch lyrics and bars on and off, and hum remembers.
+- `f` likes the song that's playing on Spotify or YouTube Music itself, so their recommendations
+  learn from it. A ♥ shows while it's liked.
+- Titles too long for their column scroll after a pause.
+- Settings turns each of these extras off.
 
 ## Install
 
@@ -89,22 +98,34 @@ hum runs on macOS, Linux and Windows. Spotify needs Soloist, which Spotify build
 Apple silicon, Linux (x86-64 and ARM) and Windows (x86-64). On an Intel Mac, hum plays YouTube
 Music only.
 
-There are no release builds yet. Install from source with a recent Rust toolchain:
+With Homebrew, on macOS or Linux. This also installs mpv, yt-dlp and Deno, which YouTube Music
+plays through:
 
 ```sh
-cargo install --git https://github.com/bitknox/hum
+brew install bitknox/tap/hum
 ```
 
-YouTube Music needs mpv, yt-dlp and Deno (yt-dlp runs YouTube's player code in it). On macOS:
+With Scoop, on Windows. mpv comes from Scoop's extras bucket:
 
 ```sh
-brew install mpv yt-dlp deno
+scoop bucket add extras
+scoop bucket add hum https://github.com/bitknox/scoop-bucket
+scoop install hum
 ```
 
-On Linux, install them with your package manager. Distribution packages of yt-dlp often lag
-behind YouTube's changes, so a recent release from [yt-dlp's
-page](https://github.com/yt-dlp/yt-dlp#installation) is safer. On Windows, install them with
-Scoop or winget so they're on the `PATH`.
+Without either, on macOS or Linux, this script downloads the latest release, checks it and puts
+`hum` in `~/.local/bin`:
+
+```sh
+curl -fsSL https://humtui.dev/install.sh | sh
+```
+
+Then install mpv, yt-dlp and Deno (yt-dlp runs YouTube's player code in it) with your package
+manager. Distribution packages of yt-dlp often lag behind YouTube's changes, so a recent release
+from [yt-dlp's page](https://github.com/yt-dlp/yt-dlp#installation) is safer.
+
+To build from source instead, with a recent Rust toolchain:
+`cargo install --git https://github.com/bitknox/hum`.
 
 Spotify needs a Premium account and an API key for Soloist. hum downloads Soloist from
 Spotify the first time it starts and updates it before each build expires.
@@ -112,12 +133,16 @@ Spotify the first time it starts and updates it before each build expires.
 Then sign in. Settings (the last tab) walks through the same steps:
 
 ```sh
-hum login youtube --browser chrome   # copies your YouTube Music sign-in from that browser
-hum login spotify                    # approve hum at spotify.com/pair with the code it shows
-hum login soloist                    # asks for the API key without showing it, then pairs
-hum doctor                           # checks every part and says what's missing
+hum login youtube    # opens a window to sign in to YouTube Music, then closes it
+hum login spotify    # approve hum at spotify.com/pair with the code it shows
+hum login soloist    # asks for the API key without showing it, then pairs
+hum doctor           # checks every part and says what's missing
 hum
 ```
+
+The YouTube Music window needs Chrome, Edge, Brave or Chromium. Without one, copy the sign-in
+from the browser you use instead: `hum login youtube --browser firefox` (or safari, zen and
+others).
 
 The config lives in `~/.config/hum/config.toml` (`%APPDATA%\hum\config.toml` on Windows).
 Every option is in the file with a comment, and Settings changes most of them.
@@ -136,16 +161,19 @@ the terminal's background, so set `theme = "light"` if yours is light.
 | `s` | shuffle | `enter` | play or open |
 | `r` | repeat | `esc` | back |
 | `v` | now playing | `/` | search |
-| `q` | quit | `a` | add to queue |
-| `?` | all keys | `d` | remove from queue |
+| `f` | like the song (again to unlike) | `a` | add to queue |
+| `l` `b` | lyrics, bars (in now playing) | `d` | remove from queue |
+| `q` | quit | `R` | reload |
+| `?` | all keys | | |
 
 `←` and `→` only ever move between places: the tabs, and the lists inside the YouTube Music
 and Spotify tabs. Nothing else takes them over.
 
 ## How it works
 
-YouTube Music. hum reads your library from YouTube Music's web API with the sign-in cookies it
-copied from your browser, and plays songs with mpv and yt-dlp. It keeps YouTube's cookies and
+YouTube Music. You sign in to YouTube Music in a browser window that only hum uses, and hum keeps
+that window's sign-in cookies. It reads your library from YouTube Music's web API with them, and
+plays songs with mpv and yt-dlp. It keeps YouTube's cookies and
 no others, in a file only your user can read. With Premium, songs play as 256 kbps AAC.
 
 Spotify. Your library, search and Made For You come from Spotify's internal API, the one its own

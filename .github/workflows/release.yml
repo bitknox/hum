@@ -1,7 +1,8 @@
 name: Release
 
 # Push a tag like v0.2.0 to build every target and publish a release with a
-# .sha256 beside each file.
+# .sha256 beside each file. Then the Homebrew formula and the Scoop manifest are
+# written for it and pushed to bitknox/homebrew-tap and bitknox/scoop-bucket.
 on:
   push:
     tags: ["v*"]
@@ -21,6 +22,7 @@ jobs:
       matrix:
         include:
           - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-apple-darwin, os: macos-latest }
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
@@ -68,3 +70,45 @@ jobs:
         run: |
           ls dist
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+
+  packages:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Write the formula and the manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 packaging/render.py "${GITHUB_REF_NAME#v}" dist out
+          cat out/hum.rb out/hum.json
+          gh release upload "$GITHUB_REF_NAME" out/hum.rb out/hum.json --repo "$GITHUB_REPOSITORY" --clobber
+      # PACKAGES_TOKEN: a fine-grained token with contents read and write on the two repos.
+      # Without it, the files stay on the release for a hand copy.
+      - name: Push to the tap and the bucket
+        env:
+          TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::notice::No PACKAGES_TOKEN. hum.rb and hum.json are on the release; copy them by hand."
+            exit 0
+          fi
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          push() {
+            repo=$1 file=$2 dest=$3
+            git clone --depth 1 "https://x-access-token:$TOKEN@github.com/$repo.git" "/tmp/$repo"
+            mkdir -p "$(dirname "/tmp/$repo/$dest")"
+            cp "$file" "/tmp/$repo/$dest"
+            git -C "/tmp/$repo" add "$dest"
+            git -C "/tmp/$repo" commit -m "hum $GITHUB_REF_NAME" || return 0
+            git -C "/tmp/$repo" push
+          }
+          push bitknox/homebrew-tap out/hum.rb Formula/hum.rb
+          if [ -f out/hum.json ]; then push bitknox/scoop-bucket out/hum.json bucket/hum.json; fi

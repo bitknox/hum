@@ -1,16 +1,18 @@
 //! hum: a small terminal player for YouTube Music and Spotify.
 
 mod app;
+mod bars;
 mod config;
 mod discord;
 mod media;
 mod model;
-mod motion;
 mod platform;
 mod player;
 mod queue;
+mod recent;
 mod settings;
 mod setup;
+mod signin;
 mod snapshot;
 mod spotify;
 mod theme;
@@ -24,7 +26,8 @@ const USAGE: &str = "hum: play your YouTube Music and Spotify libraries
 
 Usage:
   hum                                  start the player
-  hum login youtube --browser <name>   copy your YouTube Music sign-in from a browser
+  hum login youtube                    sign in to YouTube Music in a window hum opens
+  hum login youtube --browser <name>   or copy the sign-in from a browser you use
   hum login spotify                    sign in to Spotify with a code
   hum soloist download                 fetch Soloist, which plays Spotify songs
   hum login soloist                    give Soloist its API key and pair it
@@ -36,7 +39,15 @@ fn block<F: Future<Output = Result<()>>>(f: F) -> Result<()> {
     tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(f)
 }
 
+/// reqwest brings rustls with aws-lc-rs and librespot brings it with ring. With both compiled
+/// in, rustls won't choose, and the first TLS connection that doesn't name a provider panics
+/// (Spotify's sign-in hit this). Choose one for the whole process before anything connects.
+fn install_tls_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 fn main() {
+    install_tls_provider();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
@@ -48,8 +59,8 @@ fn main() {
             // Counts plus raw first pages, to debug what YouTube Music sends.
             let cfg = config::Config::load()?;
             let yt = youtube::YouTube::new(&cfg.cookies_path())?;
-            println!("signed in: {}", yt.is_signed_in());
-            for id in ["VLLM", "FEmusic_liked_playlists", "FEmusic_liked_albums"] {
+            println!("signed in: {} as {:?}", yt.is_signed_in(), yt.account_name().await?);
+            for id in ["VLLM", "FEmusic_liked_playlists", "FEmusic_liked_albums", "FEmusic_home"] {
                 let v = yt.raw_browse(id).await?;
                 std::fs::write(
                     std::path::Path::new(dir).join(format!("{id}.json")),
@@ -59,6 +70,60 @@ fn main() {
             println!("liked {}", yt.liked_songs().await?.len());
             println!("playlists {}", yt.playlists().await?.len());
             println!("albums {}", yt.albums().await?.len());
+            Ok(())
+        }),
+        ["__bars"] => {
+            // Five seconds of live bars as text, to tune how they move.
+            let mut bars = bars::Bars::new();
+            const STEPS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+            for i in 0..50 {
+                let _ = bars.levels(24, true);
+                if let Some(note) = bars.keep(true, true) {
+                    println!("{note}");
+                }
+                let row: String = bars.levels(24, true).iter().map(|l| STEPS[(l * 8.0).round() as usize]).collect();
+                if i % 2 == 1 {
+                    println!("|{row}|");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Ok(())
+        }
+        ["__liked", source, id] => block(async {
+            // Whether the service has the song liked. Reads only.
+            let cfg = config::Config::load()?;
+            let liked = match *source {
+                "spotify" => {
+                    let sp = spotify::Spotify::connect().await?;
+                    // "first": the newest song in Liked Songs, which must answer true.
+                    let id = if *id == "first" {
+                        sp.liked_songs().await?.first().map(|t| t.id.clone()).unwrap_or_default()
+                    } else {
+                        id.to_string()
+                    };
+                    sp.is_liked(&id).await?
+                }
+                _ => youtube::YouTube::new(&cfg.cookies_path())?.is_liked(id).await?,
+            };
+            println!("liked: {liked}");
+            Ok(())
+        }),
+        ["__lyrics", source, id] => block(async {
+            // What each service sends for a song's lyrics: line count, timing and the credit.
+            let cfg = config::Config::load()?;
+            let l = match *source {
+                "spotify" => spotify::Spotify::connect().await?.lyrics(id).await?,
+                _ => youtube::YouTube::new(&cfg.cookies_path())?.lyrics(id).await?,
+            };
+            match l {
+                None => println!("no lyrics"),
+                Some(l) => {
+                    println!("{} lines, synced {}, by {:?}", l.lines.len(), l.synced, l.by);
+                    for line in l.lines.iter().take(4) {
+                        println!("{:?} {}", line.at_ms, line.text);
+                    }
+                }
+            }
             Ok(())
         }),
         ["login", "youtube", rest @ ..] => {
@@ -152,4 +217,15 @@ fn tui(cfg: config::Config) -> Result<()> {
     let r = rt.block_on(app::run(cfg, theme, auto_light, picker, terminal, tx, rx));
     rt.shutdown_timeout(std::time::Duration::from_millis(200));
     r
+}
+
+#[cfg(test)]
+mod tls_tests {
+    #[test]
+    fn a_tls_provider_is_chosen() {
+        super::install_tls_provider();
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+        // Panics without a process default while both ring and aws-lc-rs are compiled in.
+        let _ = rustls::ClientConfig::builder();
+    }
 }

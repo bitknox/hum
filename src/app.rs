@@ -3,7 +3,7 @@
 
 use crate::config::{self, Config};
 use crate::media::Media;
-use crate::model::{Collection, CollectionKind, Row, Source, Track};
+use crate::model::{Collection, CollectionKind, Lyrics, Row, Source, Track};
 use crate::player::mpv::Mpv;
 use crate::player::soloist::Soloist;
 use crate::player::{Events, Kind, PlayerEvent, SoloistState};
@@ -26,6 +26,8 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PageKey {
+    /// Where hum opens: what you last played from, and Spotify's mixes.
+    Home,
     Queue,
     Search,
     /// Spotify's Made For You shelves.
@@ -136,6 +138,7 @@ pub enum PlayState {
 /// The places across the top of the screen.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
+    Home,
     Queue,
     Search,
     Source(Source),
@@ -145,6 +148,7 @@ pub enum Tab {
 impl Tab {
     pub fn of(key: &PageKey) -> Tab {
         match key {
+            PageKey::Home => Tab::Home,
             PageKey::Queue => Tab::Queue,
             PageKey::Search => Tab::Search,
             PageKey::Settings => Tab::Settings,
@@ -174,6 +178,14 @@ pub fn list_label(key: &PageKey) -> &'static str {
         PageKey::Albums(_) => "Albums",
         _ => "Liked songs",
     }
+}
+
+pub enum LyricsState {
+    Loading,
+    Found(Lyrics),
+    /// The service has none for this song.
+    None,
+    Failed(String),
 }
 
 pub struct Status {
@@ -213,6 +225,13 @@ pub enum AppMsg {
     SpotifyName(String),
     /// The background connect to Spotify finished.
     SpotifyConnected(Result<Arc<Spotify>, String>),
+    Lyrics(String, Result<Option<Lyrics>, String>),
+    /// Whether the playing song is liked, as its service says.
+    Liked(String, Result<bool, String>),
+    /// A like (true) or unlike was sent for the song.
+    LikeSent(String, bool, Result<(), String>),
+    /// Spotify's mix shelves, for Home.
+    HomeMixes(Result<Vec<(String, Vec<Collection>)>, String>),
     /// A Spotify sign-in is waiting on this code at spotify.com/pair.
     SpotifyCode(String),
     StartSoloist,
@@ -226,6 +245,24 @@ enum Client {
 }
 
 impl Client {
+    async fn lyrics(&self, id: &str) -> Result<Option<Lyrics>> {
+        match self {
+            Client::Yt(c) => c.lyrics(id).await,
+            Client::Sp(c) => c.lyrics(id).await,
+        }
+    }
+    async fn is_liked(&self, id: &str) -> Result<bool> {
+        match self {
+            Client::Yt(c) => c.is_liked(id).await,
+            Client::Sp(c) => c.is_liked(id).await,
+        }
+    }
+    async fn set_liked(&self, id: &str, like: bool) -> Result<()> {
+        match self {
+            Client::Yt(c) => c.set_liked(id, like).await,
+            Client::Sp(c) => c.set_liked(id, like).await,
+        }
+    }
     async fn liked(&self) -> Result<Vec<Track>> {
         match self {
             Client::Yt(c) => c.liked_songs().await,
@@ -285,6 +322,11 @@ pub struct App {
     pub pages: HashMap<PageKey, Page>,
     pub stack: Vec<PageKey>,
     pub tabs: Vec<Tab>,
+    /// The lists last played from, newest first. Home shows them.
+    pub recent: Vec<Collection>,
+    /// Spotify's mix shelves for Home, once fetched.
+    home_mixes: Option<Vec<(String, Vec<Collection>)>>,
+    home_loading: bool,
     /// The list each source tab last showed.
     last_list: HashMap<Source, PageKey>,
     /// Where you were inside each place (an open playlist, say), so leaving
@@ -293,10 +335,13 @@ pub struct App {
     /// When each scrolling spot last changed what it shows. See `shown_for`.
     clocks: [(u64, Instant); 3],
     /// The underline under the current tab.
-    pub(crate) tab_line: std::cell::Cell<crate::motion::Slide>,
-    pub(crate) tab_line_of: std::cell::Cell<Option<Tab>>,
     /// The full-screen now playing view.
     pub full: bool,
+    /// The playing song's lyrics, by track id, while now playing shows them.
+    pub lyrics: Option<(String, LyricsState)>,
+    pub bars: crate::bars::Bars,
+    /// The playing song and whether its service has it liked, once known.
+    pub liked: Option<(String, Option<bool>)>,
     pub search: SearchState,
     pub help: bool,
     pub status: Option<Status>,
@@ -389,12 +434,16 @@ impl App {
             pages: HashMap::new(),
             stack: Vec::new(),
             tabs: Vec::new(),
+            recent: Vec::new(),
+            home_mixes: None,
+            home_loading: false,
             last_list: HashMap::new(),
             trails: HashMap::new(),
             clocks: [(0, Instant::now()); 3],
-            tab_line: Default::default(),
-            tab_line_of: Default::default(),
             full: false,
+            lyrics: None,
+            bars: crate::bars::Bars::new(),
+            liked: None,
             search: SearchState { query: String::new(), editing: false, seq: 0, results: HashMap::new(), pending: 0 },
             help: false,
             status: None,
@@ -446,11 +495,8 @@ impl App {
         });
         self.media = Media::new(mtx);
 
-        let first = self.tabs.iter().find_map(|t| match t {
-            Tab::Source(s) => Some(PageKey::Liked(*s)),
-            _ => None,
-        });
-        self.open_root(first.unwrap_or(PageKey::Queue));
+        self.recent = crate::recent::load();
+        self.open_root(PageKey::Home);
         for src in [Source::YouTube, Source::Spotify] {
             if self.client(src).is_some() {
                 for key in library_keys(src) {
@@ -528,7 +574,7 @@ impl App {
     }
 
     pub(crate) fn build_tabs(&mut self) {
-        let mut tabs = vec![Tab::Queue, Tab::Search];
+        let mut tabs = vec![Tab::Home, Tab::Queue, Tab::Search];
         for (src, on) in [(Source::YouTube, self.cfg.youtube.enabled), (Source::Spotify, self.cfg.spotify.enabled)] {
             if on {
                 tabs.push(Tab::Source(src));
@@ -541,11 +587,6 @@ impl App {
     /// How long `slot` has shown `what`, for scrolling text that doesn't fit.
     /// None when scrolling is off. Slots: 0 now playing, 1 the selected row,
     /// 2 the next song.
-    /// Whether anything on screen is mid-motion.
-    pub fn moving(&self) -> bool {
-        self.tab_line.get().moving(Instant::now())
-    }
-
     pub fn shown_for(&mut self, slot: usize, what: &impl std::hash::Hash) -> Option<Duration> {
         use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
         let h = BuildHasherDefault::<DefaultHasher>::default().hash_one(what);
@@ -562,6 +603,7 @@ impl App {
 
     fn open_tab(&mut self, tab: Tab) {
         let key = match tab {
+            Tab::Home => PageKey::Home,
             Tab::Queue => PageKey::Queue,
             Tab::Search => PageKey::Search,
             Tab::Settings => PageKey::Settings,
@@ -604,6 +646,7 @@ impl App {
             Tab::Source(s) if delta < 0 => self.open_root(PageKey::Albums(s)),
             Tab::Source(s) => self.open_root(library_keys(s).remove(0)),
             // Passing through Search mustn't grab the arrows for typing.
+            Tab::Home => self.open_root(PageKey::Home),
             Tab::Queue => self.open_root(PageKey::Queue),
             Tab::Search => self.open_root(PageKey::Search),
             Tab::Settings => self.open_root(PageKey::Settings),
@@ -670,6 +713,7 @@ impl App {
 
     fn title_for(key: &PageKey) -> String {
         match key {
+            PageKey::Home => "Home".into(),
             PageKey::Queue => "Queue".into(),
             PageKey::Search => "Search".into(),
             PageKey::ForYou(s) => format!("{} · Made For You", s.name()),
@@ -687,6 +731,11 @@ impl App {
         p.rows = rows;
         p.loaded = true;
         self.pages.insert(key, p);
+    }
+
+    pub(crate) fn demo_home(&mut self, recent: Vec<Collection>, mixes: Vec<(String, Vec<Collection>)>) {
+        self.recent = recent;
+        self.home_mixes = Some(mixes);
     }
 
     pub(crate) fn demo_open(&mut self, key: PageKey, sel: usize) {
@@ -722,6 +771,7 @@ impl App {
         self.ensure_page(&key);
         match &key {
             PageKey::Queue => self.sync_queue_page(),
+            PageKey::Home => self.load_home(),
             PageKey::Search => self.rebuild_search_rows(),
             PageKey::Settings => {
                 self.pages.get_mut(&key).unwrap().loaded = true;
@@ -733,6 +783,75 @@ impl App {
                     self.load(key);
                 }
             }
+        }
+    }
+
+    /// Home: what you last played from, then Spotify's top mix shelves. The first part is local
+    /// and shows at once; Spotify's part fills in when it arrives.
+    fn load_home(&mut self) {
+        self.ensure_page(&PageKey::Home);
+        if self.home_mixes.is_none()
+            && !self.home_loading
+            && let Some(sp) = self.sp.clone()
+        {
+            self.home_loading = true;
+            let tx = self.tx.clone();
+            tokio::spawn(async move {
+                let r = sp.made_for_you().await.map_err(|e| first_line(&e));
+                let _ = tx.send(AppMsg::HomeMixes(r));
+            });
+        }
+        self.rebuild_home();
+    }
+
+    fn rebuild_home(&mut self) {
+        // Keep the cursor on the same list when rows move under it.
+        let was = self.pages.get(&PageKey::Home).and_then(|p| match p.selected() {
+            Some(Row::Collection(c)) => Some((c.source, c.id.clone())),
+            _ => None,
+        });
+        let mut rows = Vec::new();
+        if !self.recent.is_empty() {
+            rows.push(Row::Header("Jump back in".into()));
+            rows.extend(self.recent.iter().cloned().map(Row::Collection));
+        }
+        // The first two shelves hold the DJ, the Daily Mixes, Discover Weekly and Release Radar.
+        for (title, lists) in self.home_mixes.iter().flatten().take(2) {
+            if !rows.is_empty() {
+                rows.push(Row::Note(String::new()));
+            }
+            rows.push(Row::Header(format!("Spotify · {title}")));
+            rows.extend(lists.iter().cloned().map(Row::Collection));
+        }
+        let loading = self.home_loading || (self.sp_connecting && self.home_mixes.is_none());
+        if rows.is_empty() && !loading {
+            rows.push(Row::Note("Play a playlist, an album, a mix or the DJ, and it shows up here.".into()));
+        }
+        let Some(page) = self.pages.get_mut(&PageKey::Home) else { return };
+        page.rows = rows;
+        page.loading = loading && page.rows.is_empty();
+        page.loaded = true;
+        let found = was.and_then(|(src, id)| {
+            page.rows.iter().position(|r| matches!(r, Row::Collection(c) if c.source == src && c.id == id))
+        });
+        match found {
+            Some(i) => page.sel = i,
+            None => page.sel = page.first_selectable(),
+        }
+    }
+
+    /// Remember the list a song or a whole list was played from, for Home.
+    fn played_from_page(&mut self) {
+        if !matches!(self.current_key(), PageKey::Collection(..)) {
+            return;
+        }
+        let Some(c) = self.page().and_then(|p| p.collection.clone()) else { return };
+        crate::recent::add(&mut self.recent, c);
+        if !cfg!(test) {
+            crate::recent::save(&self.recent);
+        }
+        if self.pages.contains_key(&PageKey::Home) {
+            self.rebuild_home();
         }
     }
 
@@ -920,6 +1039,55 @@ impl App {
         if self.now.context.is_some() { self.now.context_track.as_ref() } else { self.queue.current() }
     }
 
+    /// Whether the playing song is liked, when that's known.
+    pub fn is_liked(&self) -> bool {
+        let id = self.current_track().map(|t| t.id.as_str());
+        self.liked.as_ref().is_some_and(|(l, known)| Some(l.as_str()) == id && *known == Some(true))
+    }
+
+    fn fetch_liked(&mut self, t: &Track) {
+        self.liked = Some((t.id.clone(), None));
+        let Some(client) = self.client(t.source) else { return };
+        let (id, tx) = (t.id.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            let r = client.is_liked(&id).await.map_err(|e| first_line(&e));
+            let _ = tx.send(AppMsg::Liked(id, r));
+        });
+    }
+
+    /// Like the playing song on its service, or take the like back. Shown at once, undone if
+    /// the service says no.
+    fn toggle_like(&mut self) {
+        let Some(t) = self.current_track().filter(|_| self.now.state != PlayState::Idle).cloned() else {
+            self.say(Kind::Info, "Nothing playing to like.");
+            return;
+        };
+        let Some(client) = self.client(t.source) else {
+            self.say(Kind::Warn, format!("Sign in to {} to like songs.", t.source.name()));
+            return;
+        };
+        let like = !self.is_liked();
+        self.liked = Some((t.id.clone(), Some(like)));
+        let (id, tx) = (t.id.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            let r = client.set_liked(&id, like).await.map_err(|e| first_line(&e));
+            let _ = tx.send(AppMsg::LikeSent(id, like, r));
+        });
+    }
+
+    fn fetch_lyrics(&mut self, t: &Track) {
+        let Some(client) = self.client(t.source) else {
+            self.lyrics = Some((t.id.clone(), LyricsState::None));
+            return;
+        };
+        self.lyrics = Some((t.id.clone(), LyricsState::Loading));
+        let (id, tx) = (t.id.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            let r = client.lyrics(&id).await.map_err(|e| first_line(&e));
+            let _ = tx.send(AppMsg::Lyrics(id, r));
+        });
+    }
+
     pub fn position(&self) -> u64 {
         let pos = if self.now.state == PlayState::Playing {
             self.now.pos_ms + self.now.pos_at.elapsed().as_millis() as u64
@@ -1013,6 +1181,7 @@ impl App {
         self.now.source = Some(Source::Spotify);
         self.now.state = PlayState::Loading;
         self.set_pos(0);
+        self.played_from_page();
     }
 
     pub(crate) fn stop(&mut self) {
@@ -1276,6 +1445,9 @@ impl App {
         let track = self.current_track().cloned();
         let playing = self.now.state == PlayState::Playing;
         let pos = self.position();
+        if let Some(note) = self.bars.keep(self.cfg.bars && !cfg!(test), playing) {
+            self.say(Kind::Warn, note);
+        }
         let force = std::mem::take(&mut self.media_force);
         if let Some(m) = &mut self.media {
             let shown = track.as_ref().filter(|_| self.now.state != PlayState::Idle);
@@ -1290,6 +1462,21 @@ impl App {
             } else {
                 d.clear();
             }
+        }
+
+        if let Some(t) = track.as_ref().filter(|_| self.now.state != PlayState::Idle)
+            && self.liked.as_ref().is_none_or(|(id, _)| *id != t.id)
+        {
+            self.fetch_liked(t);
+        }
+
+        // Lyrics are fetched once now playing shows them, for the song that's on.
+        if self.cfg.lyrics
+            && self.full
+            && let Some(t) = track.as_ref().filter(|_| self.now.state != PlayState::Idle)
+            && self.lyrics.as_ref().is_none_or(|(id, _)| *id != t.id)
+        {
+            self.fetch_lyrics(t);
         }
 
         let want = track.as_ref().and_then(|t| t.art.as_deref()).map(art_url);
@@ -1345,6 +1532,46 @@ impl App {
                     Err(e) => self.sp_err = Some(PageError { title: e, command: Some("hum login spotify".into()) }),
                 }
                 self.refresh_source(Source::Spotify);
+                if self.pages.contains_key(&PageKey::Home) {
+                    self.load_home();
+                }
+            }
+            AppMsg::Liked(id, r) => {
+                if let Some((cur, known @ None)) = &mut self.liked
+                    && *cur == id
+                {
+                    *known = r.ok();
+                }
+            }
+            AppMsg::LikeSent(id, like, r) => {
+                let source = if id.starts_with("spotify:") { Source::Spotify } else { Source::YouTube };
+                match r {
+                    Ok(()) if like => self.say(Kind::Ok, format!("Liked on {}", source.name())),
+                    Ok(()) => self.say(Kind::Ok, format!("No longer liked on {}", source.name())),
+                    Err(e) => {
+                        if let Some((cur, known)) = &mut self.liked
+                            && *cur == id
+                        {
+                            *known = Some(!like);
+                        }
+                        self.say(Kind::Error, format!("{} didn't take the like: {e}", source.name()));
+                    }
+                }
+            }
+            AppMsg::Lyrics(id, r) => {
+                if self.lyrics.as_ref().is_some_and(|(want, _)| *want == id) {
+                    let state = match r {
+                        Ok(Some(l)) => LyricsState::Found(l),
+                        Ok(None) => LyricsState::None,
+                        Err(e) => LyricsState::Failed(e),
+                    };
+                    self.lyrics = Some((id, state));
+                }
+            }
+            AppMsg::HomeMixes(r) => {
+                self.home_mixes = Some(r.unwrap_or_default());
+                self.home_loading = false;
+                self.rebuild_home();
             }
             AppMsg::StartSoloist => self.start_soloist(),
             AppMsg::StartMpv => self.start_mpv(),
@@ -1374,9 +1601,20 @@ impl App {
             }
             return;
         }
-        if self.full && matches!(k.code, KeyCode::Esc | KeyCode::Char('v')) {
-            self.full = false;
-            return;
+        if self.full {
+            match k.code {
+                KeyCode::Esc | KeyCode::Char('v') => self.full = false,
+                KeyCode::Char('l') => self.toggle_lyrics(),
+                KeyCode::Char('b') => self.toggle_bars(),
+                KeyCode::Char('f') => self.toggle_like(),
+                _ => {}
+            }
+            if matches!(
+                k.code,
+                KeyCode::Esc | KeyCode::Char('v') | KeyCode::Char('l') | KeyCode::Char('b') | KeyCode::Char('f')
+            ) {
+                return;
+            }
         }
         if self.settings.edit.is_some() {
             self.settings_edit_key(k);
@@ -1439,6 +1677,7 @@ impl App {
                 self.search.query.clear();
             }
             KeyCode::Char('R') => self.reload(),
+            KeyCode::Char('f') => self.toggle_like(),
             KeyCode::Char('v') => self.full = true,
             _ if self.full => {}
             KeyCode::Tab => self.step_tab(1),
@@ -1511,6 +1750,10 @@ impl App {
         }
         match key {
             PageKey::Queue => {}
+            PageKey::Home => {
+                self.home_mixes = None;
+                self.load_home();
+            }
             PageKey::Settings => self.settings_refresh(),
             PageKey::Search => self.run_search(),
             _ => {
@@ -1560,6 +1803,7 @@ impl App {
                 self.queue.replace(tracks, sel - start);
                 self.fails_in_row = 0;
                 self.play_current();
+                self.played_from_page();
             }
             Row::Collection(c) => self.open_collection(c),
             Row::PlayContext(c) => self.play_context(&c),
@@ -1700,7 +1944,7 @@ async fn fetch(key: &PageKey, client: Client, coll: Option<Collection>) -> Resul
             }
             Ok(tracks_or_note(tracks, "This is empty."))
         }
-        PageKey::Queue | PageKey::Search | PageKey::Settings => Ok(Vec::new()),
+        PageKey::Home | PageKey::Queue | PageKey::Search | PageKey::Settings => Ok(Vec::new()),
     }
 }
 
@@ -1804,8 +2048,10 @@ pub async fn run(
     loop {
         app.sync();
         terminal.draw(|f| crate::ui::draw(f, &mut app))?;
-        // Faster frames only while something moves.
-        let frame = if app.moving() { crate::motion::FAST_FRAME } else { crate::motion::IDLE_FRAME };
+        // Scrolling text sets the pace while it moves, so each cell's step lands on a frame.
+        let frame = crate::ui::take_next_step().map_or(std::time::Duration::from_millis(100), |d| {
+            d.clamp(std::time::Duration::from_millis(4), std::time::Duration::from_millis(100))
+        });
         tokio::select! {
             m = rx.recv() => match m {
                 Some(m) => app.handle(m),

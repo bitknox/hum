@@ -41,10 +41,93 @@ fn trunc(s: &str, n: u16) -> String {
     out
 }
 
-/// Seconds text rests at its start before it scrolls, and cells per second.
+/// Seconds text rests at its start before it scrolls, cells per second at full speed, and the
+/// seconds it takes to get up to speed and to settle at the end of a lap.
 const SCROLL_REST: f32 = 2.0;
 const SCROLL_SPEED: f32 = 8.0;
+const SCROLL_RAMP: f32 = 0.6;
 const SCROLL_GAP: usize = 6;
+
+/// How far into a lap of `span` cells the text is, `t` seconds after it started moving. It speeds
+/// up, runs, then slows into the stop, so the steps between cells spread out at both ends.
+fn lap_pos(t: f32, span: f32) -> f32 {
+    let (v, a) = (SCROLL_SPEED, SCROLL_RAMP);
+    let total = span / v + a;
+    if t <= 0.0 {
+        0.0
+    } else if t < a {
+        v * t * t / (2.0 * a)
+    } else if t < total - a {
+        v * a / 2.0 + v * (t - a)
+    } else if t < total {
+        span - v * (total - t).powi(2) / (2.0 * a)
+    } else {
+        span
+    }
+}
+
+fn lap_secs(span: f32) -> f32 {
+    span / SCROLL_SPEED + SCROLL_RAMP
+}
+
+std::thread_local! {
+    /// When the soonest scrolling text next moves a cell, so the frame lands on it.
+    static NEXT_STEP: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// The wait until scrolling text next moves, gathered over the last draw. None when nothing scrolls.
+pub fn take_next_step() -> Option<std::time::Duration> {
+    NEXT_STEP.with(|c| c.take())
+}
+
+fn note_next_step(span: usize, phase: f32) {
+    let cell = |p: f32| lap_pos(p - SCROLL_REST, span as f32).floor();
+    let now = cell(phase);
+    let mut dt = 0.004;
+    while dt < 0.5 && cell(phase + dt) == now {
+        dt += 0.004;
+    }
+    // Resting: wake when it starts moving.
+    if phase < SCROLL_REST {
+        dt = dt.min(SCROLL_REST - phase);
+    }
+    want_frame(std::time::Duration::from_secs_f32(dt));
+}
+
+/// Ask the main loop to draw again within `d`.
+fn want_frame(d: std::time::Duration) {
+    NEXT_STEP.with(|c| c.set(Some(c.get().map_or(d, |old| old.min(d)))));
+}
+
+/// Bars that move with the sound, growing up from the bottom row in eighths of a cell: one
+/// column each, a column apart, centred in `r`. A dim baseline stays when it's quiet.
+fn sound_bars(buf: &mut Buffer, app: &mut App, r: Rect, fill: Style) {
+    const STEPS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+    let n = r.width.div_ceil(2) as usize;
+    if n == 0 || r.height == 0 {
+        return;
+    }
+    let playing = app.now.state == PlayState::Playing;
+    let quiet = track_style(&app.theme);
+    let levels = app.bars.levels(n, playing).to_vec();
+    let x0 = r.x + (r.width - (2 * n as u16 - 1)) / 2;
+    for (i, l) in levels.iter().enumerate() {
+        let x = x0 + 2 * i as u16;
+        let eighths = (l * r.height as f32 * 8.0).round() as u16;
+        for row in 0..r.height {
+            let y = r.bottom() - 1 - row;
+            let e = eighths.saturating_sub(row * 8).min(8) as usize;
+            if e > 0 {
+                put(buf, x, y, STEPS[e], r.right(), fill);
+            } else if row == 0 {
+                put(buf, x, y, STEPS[1], r.right(), quiet);
+            }
+        }
+    }
+    if app.bars.moving() {
+        want_frame(std::time::Duration::from_millis(33));
+    }
+}
 
 /// `s` in `n` columns. Text that fits is left alone. Text that doesn't rests
 /// at its start (cut with "…"), then slides left until it comes round again.
@@ -54,8 +137,9 @@ fn marquee(s: &str, n: u16, shown: Option<std::time::Duration>) -> String {
     let w = UnicodeWidthStr::width(s);
     let Some(shown) = shown.filter(|_| w > n && n >= 8) else { return trunc(s, n as u16) };
     let span = w + SCROLL_GAP;
-    let phase = shown.as_secs_f32() % (SCROLL_REST + span as f32 / SCROLL_SPEED);
-    let off = ((phase - SCROLL_REST).max(0.0) * SCROLL_SPEED) as usize % span;
+    let phase = shown.as_secs_f32() % (SCROLL_REST + lap_secs(span as f32));
+    note_next_step(span, phase);
+    let off = lap_pos(phase - SCROLL_REST, span as f32) as usize % span;
     if off == 0 {
         return trunc(s, n as u16);
     }
@@ -199,7 +283,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 fn stage_art_size(app: &App, w: u16, h: u16) -> (u16, u16) {
     let aspect = app.cell_aspect();
     // Under the cover: song (3), time (2), state (2), next (1) and the gaps.
-    let mut ah = h.saturating_sub(16).max(6);
+    let mut ah = h.saturating_sub(if app.cfg.bars { 17 } else { 16 }).max(6);
     let mut aw = (ah as f32 / aspect).round() as u16;
     let max_w = (w as f32 * 0.3) as u16;
     if aw > max_w {
@@ -266,10 +350,16 @@ fn stage(f: &mut Frame, app: &mut App, r: Rect, art: Rect) {
         return;
     };
     cover(f, app, art);
+    let mut y = art.bottom() + 1;
+    if app.cfg.bars {
+        let playing = app.now.state == PlayState::Playing;
+        let fill = if playing { app.theme.of(app.theme.accent) } else { track_style(&app.theme) };
+        sound_bars(f.buffer_mut(), app, Rect::new(art.x, art.bottom(), art.width, 1), fill);
+        y += 1;
+    }
     let shown = now_shown(app, &tr);
     let buf = f.buffer_mut();
     let bottom = r.bottom();
-    let mut y = art.bottom() + 1;
     let mut line = |y: u16, s: &str, st: Style| {
         if y < bottom {
             put(buf, r.x, y, &marquee(s, r.width, shown), right, st);
@@ -338,6 +428,9 @@ fn toggles(buf: &mut Buffer, app: &App, x: u16, right: u16, y: u16, tone: Color)
         x = put(buf, x, y, g, right, t.of(tone));
         x = put(buf, x, y, &format!(" {l}"), right, t.dim());
     };
+    if app.is_liked() {
+        part("♥", "liked");
+    }
     if app.queue.shuffle {
         part("⇄", "shuffle");
     }
@@ -410,42 +503,57 @@ fn full_view(f: &mut Frame, app: &mut App) {
     let area = f.area();
     let t = app.theme;
     let (w, h) = (area.width, area.height);
-    let center = |buf: &mut Buffer, y: u16, s: &str, st: Style, shown: Option<std::time::Duration>| {
-        let s = marquee(s, w - 6, shown);
-        put(buf, w.saturating_sub(width(&s)) / 2, y, &s, w, st);
+    let center_in = |buf: &mut Buffer, rw: u16, y: u16, s: &str, st: Style, shown: Option<std::time::Duration>| {
+        let s = marquee(s, rw - 6, shown);
+        put(buf, rw.saturating_sub(width(&s)) / 2, y, &s, rw, st);
     };
     let Some(tr) = playing_track(app) else {
         let buf = f.buffer_mut();
-        center(buf, h / 2 - 1, "Nothing playing", t.bold(t.fg), None);
-        center(buf, h / 2 + 1, "Press v to go back to your library.", t.dim(), None);
+        center_in(buf, w, h / 2 - 1, "Nothing playing", t.bold(t.fg), None);
+        center_in(buf, w, h / 2 + 1, "Press v to go back to your library.", t.dim(), None);
         return;
     };
+    // With room, the lyrics take the right side and the player centres in what's left.
+    let lyr_w = if app.cfg.lyrics && w >= LYRICS_MIN_W && h >= 16 { (w * 9 / 20).min(72) } else { 0 };
+    let rw = w - lyr_w;
+    let center = |buf: &mut Buffer, y: u16, s: &str, st: Style, shown: Option<std::time::Duration>| {
+        center_in(buf, rw, y, s, st, shown)
+    };
+    if lyr_w > 0 {
+        let pane = Rect::new(rw, 3, lyr_w - 4, h - 5);
+        lyrics_pane(f.buffer_mut(), app, pane);
+    }
     {
         let buf = f.buffer_mut();
         let nx = rput(buf, w - 3, 1, tr.source.name(), t.dim());
         put(buf, nx - 2, 1, "●", w, t.of(src_color(&t, tr.source)));
     }
     let aspect = app.cell_aspect();
-    let mut ah = h.saturating_sub(11).max(4);
+    let bars_h = if app.cfg.bars { 3 } else { 0 };
+    let mut ah = h.saturating_sub(11 + bars_h).max(4);
     let mut aw = (ah as f32 / aspect).round() as u16;
-    if aw > w - 24 {
-        aw = w - 24;
+    if aw > rw - 24 {
+        aw = rw - 24;
         ah = (aw as f32 * aspect).round() as u16;
     }
-    let art = Rect::new((w - aw) / 2, 1, aw, ah);
+    let art = Rect::new((rw - aw) / 2, 1, aw, ah);
     cover(f, app, art);
+    let tone = app.art_color.unwrap_or(t.accent);
+    let playing = app.now.state == PlayState::Playing;
+    if bars_h > 0 {
+        let fill = if playing { t.of(tone) } else { track_style(&t) };
+        sound_bars(f.buffer_mut(), app, Rect::new(art.x, art.bottom(), art.width, bars_h), fill);
+    }
 
     let shown = now_shown(app, &tr);
     let buf = f.buffer_mut();
-    let mut y = art.bottom() + 1;
+    let mut y = art.bottom() + 1 + bars_h;
     center(buf, y, &tr.title, t.bold(t.fg), shown);
     let sub = if tr.album.is_empty() { tr.artist.clone() } else { format!("{} · {}", tr.artist, tr.album) };
     center(buf, y + 1, &sub, t.dim(), shown);
     y += 3;
-    let tone = app.art_color.unwrap_or(t.accent);
-    let playing = app.now.state == PlayState::Playing;
-    let bw = (w - 20).min(56);
-    let bx = (w - bw) / 2;
+    let bw = (rw - 20).min(56);
+    let bx = (rw - bw) / 2;
     let fill = if playing { t.of(tone) } else { t.dim() };
     bar(buf, bx, y, bw, frac(app, &tr), fill, track_style(&t));
     rput(buf, bx - 2, y, &fmt_duration(app.position()), t.dim());
@@ -464,7 +572,7 @@ fn full_view(f: &mut Frame, app: &mut App) {
         let vol = format!("vol {}", app.volume);
         let gap = |n: u16| if n > 0 { 4 } else { 0 };
         let total = width(state) + gap(width(state)) + tw + gap(tw) + width(&vol);
-        let mut x = (w - total) / 2;
+        let mut x = rw.saturating_sub(total) / 2;
         if !state.is_empty() {
             x = put(buf, x, y, state, w, t.dim().add_modifier(Modifier::BOLD)) + 4;
         }
@@ -473,6 +581,78 @@ fn full_view(f: &mut Frame, app: &mut App) {
         }
         put(buf, x, y, &vol, w, t.dim());
     }
+}
+
+/// Below this width now playing has no room beside the cover for lyrics.
+const LYRICS_MIN_W: u16 = 100;
+
+/// The song's words. Timed lyrics keep the sung line bold and in the upper middle; untimed ones
+/// scroll along with the song.
+fn lyrics_pane(buf: &mut Buffer, app: &App, r: Rect) {
+    use crate::app::LyricsState;
+    let t = &app.theme;
+    let right = r.right();
+    let note = |buf: &mut Buffer, s: &str| {
+        put(buf, r.x, r.y + r.height / 3, s, right, t.dim());
+    };
+    let l = match app.lyrics.as_ref().map(|(_, s)| s) {
+        None | Some(LyricsState::Loading) => return note(buf, "Looking for lyrics…"),
+        Some(LyricsState::None) => return note(buf, "No lyrics for this song."),
+        Some(LyricsState::Failed(e)) => return note(buf, &format!("No lyrics: {e}")),
+        Some(LyricsState::Found(l)) => l,
+    };
+    // Wrap each line to the pane, remembering which line every row came from.
+    let rows: Vec<(usize, String)> = l
+        .lines
+        .iter()
+        .enumerate()
+        .flat_map(|(i, line)| wrap(&line.text, r.width).into_iter().map(move |row| (i, row)))
+        .collect();
+    let credit = l.by.as_ref().map(|by| format!("Lyrics by {by}"));
+    let h = r.height.saturating_sub(if credit.is_some() { 2 } else { 0 }) as usize;
+    let pos = app.position();
+    let now = l.line_at(pos);
+    let top = match now {
+        Some(cur) => {
+            let at = rows.iter().position(|(i, _)| *i == cur).unwrap_or(0);
+            at.saturating_sub(h * 2 / 5)
+        }
+        None if l.synced => 0,
+        None => {
+            let dur = app.current_track().and_then(|tr| tr.duration_ms).unwrap_or(0);
+            let frac = if dur > 0 { pos as f64 / dur as f64 } else { 0.0 };
+            (rows.len().saturating_sub(h) as f64 * frac.clamp(0.0, 1.0)) as usize
+        }
+    };
+    let top = top.min(rows.len().saturating_sub(h));
+    for (n, (i, text)) in rows.iter().skip(top).take(h).enumerate() {
+        let style = match now {
+            Some(cur) if *i == cur => t.bold(t.fg),
+            Some(cur) if *i < cur => t.dim(),
+            _ => t.of(t.fg),
+        };
+        put(buf, r.x, r.y + n as u16, text, right, style);
+    }
+    if let Some(c) = credit {
+        put(buf, r.x, r.bottom() - 1, &trunc(&c, r.width), right, t.dim());
+    }
+}
+
+/// Word-wrap to `n` columns. An empty line stays one empty row, a gap between verses.
+fn wrap(s: &str, n: u16) -> Vec<String> {
+    let mut rows = vec![String::new()];
+    for word in s.split_whitespace() {
+        let cur = rows.last_mut().unwrap();
+        if !cur.is_empty() && width(cur) + 1 + width(word) > n {
+            rows.push(word.to_string());
+        } else {
+            if !cur.is_empty() {
+                cur.push(' ');
+            }
+            cur.push_str(word);
+        }
+    }
+    rows.into_iter().map(|r| trunc(&r, n)).collect()
 }
 
 /// The tabs, the line under them, then the list.
@@ -495,6 +675,7 @@ fn tabs(buf: &mut Buffer, app: &App, x: u16, y: u16, w: u16) {
             .iter()
             .map(|tab| {
                 let (label, count) = match tab {
+                    Tab::Home => ("Home".to_string(), None),
                     Tab::Queue => ("Queue".to_string(), queue_n.clone()),
                     Tab::Search => ("Search".into(), None),
                     Tab::Settings => ("Settings".into(), None),
@@ -521,32 +702,16 @@ fn tabs(buf: &mut Buffer, app: &App, x: u16, y: u16, w: u16) {
         let start = cx;
         cx = put(buf, cx, y, &label, right, st);
         if tab == cur {
-            span = Some((start as f32, cx as f32));
+            span = Some((start, cx));
         }
         if let Some(c) = count {
             cx = put(buf, cx, y, &format!(" {c}"), right, t.dim());
         }
         cx += gap;
     }
-    // The underline glides to the new tab. It snaps when only the layout
-    // moved (a count grew) or motion is off. The label itself changes at
-    // once, so the motion never holds anything up.
-    let Some(span) = span else { return };
-    let now = std::time::Instant::now();
-    let mut line = app.tab_line.get();
-    if app.tab_line_of.get() == Some(cur) || !app.cfg.motion {
-        if !line.moving(now) || !app.cfg.motion {
-            line.snap(span);
-        } else {
-            line.go(span, now);
-        }
-    } else {
-        line.go(span, now);
-    }
-    app.tab_line_of.set(Some(cur));
-    app.tab_line.set(line);
-    let (l, r) = line.at(now);
-    let (l, r) = (l.round().max(x as f32) as u16, r.round().min(right as f32) as u16);
+    // The chosen tab is underlined in accent.
+    let Some((l, r)) = span else { return };
+    let (l, r) = (l.max(x), r.min(right));
     for col in l..r {
         if let Some(cell) = buf.cell_mut((col, y)) {
             // Only the line: text it passes over keeps its colour.
@@ -586,8 +751,9 @@ fn heading(buf: &mut Buffer, app: &App, x: u16, y: u16, right: u16) -> Option<Po
                 cx += 4;
             }
         }
-        Tab::Source(_) => {
-            let parent = list_label(app.root_key());
+        Tab::Home if app.stack.len() == 1 => {}
+        Tab::Source(_) | Tab::Home => {
+            let parent = if app.tab() == Tab::Home { "Home" } else { list_label(app.root_key()) };
             let mut cx = put(buf, x, y, parent, right, t.dim());
             cx = put(buf, cx, y, "  ›  ", right, t.dim());
             let title = app.page().map(|p| p.title.clone()).unwrap_or_default();
@@ -905,8 +1071,9 @@ fn help(buf: &mut Buffer, r: Rect, t: &Theme) {
         ("-  =", Some("volume")),
         ("s", Some("shuffle")),
         ("r", Some("repeat")),
+        ("f", Some("like the song")),
         ("v", Some("now playing")),
-        ("", Some("")),
+        ("l  b", Some("lyrics / bars in v")),
         ("q", Some("quit")),
     ];
     let rightc: &[(&str, Option<&str>)] = &[
@@ -947,14 +1114,17 @@ fn status_line(buf: &mut Buffer, app: &App, r: Rect) {
     let t = &app.theme;
     let key = app.current_key();
     let page = app.page();
-    let at_source_top = matches!(app.tab(), Tab::Source(_)) && app.stack.len() == 1;
+    // Esc only does something inside a place; at a place's top, ← → is the way out.
+    let deep = app.stack.len() > 1;
     let keys: &[(&str, &str)] = if app.help {
         &[("?", "close"), ("q", "quit")]
     } else if app.full {
         &[
             ("v", "library"),
             ("space", if app.now.state == PlayState::Playing { "pause" } else { "play" }),
-            ("n", "next"),
+            ("f", if app.is_liked() { "unlike" } else { "like" }),
+            ("l", "lyrics"),
+            ("b", "bars"),
             ("?", "keys"),
         ]
     } else if app.search.editing {
@@ -973,7 +1143,13 @@ fn status_line(buf: &mut Buffer, app: &App, r: Rect) {
         &[("enter", "play"), ("a", "queue"), ("/", "new search"), ("?", "keys")]
     } else if matches!(page.and_then(|p| p.selected()), Some(Row::Collection(_))) {
         &[("enter", "open"), ("a", "queue"), ("← →", "tabs"), ("?", "keys")]
-    } else if at_source_top {
+    } else if page.is_none_or(|p| p.selected().is_none()) {
+        if deep {
+            &[("esc", "back"), ("← →", "tabs"), ("?", "keys")]
+        } else {
+            &[("← →", "tabs"), ("/", "search"), ("?", "keys")]
+        }
+    } else if !deep {
         &[("enter", "play"), ("a", "queue"), ("← →", "tabs"), ("/", "search"), ("?", "keys")]
     } else {
         &[("enter", "play"), ("a", "queue"), ("esc", "back"), ("?", "keys")]
@@ -1124,6 +1300,22 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn scrolling_eases_into_its_stop() {
+        // The time each cell is reached across a lap of 30 cells.
+        let at = |cell: f32| {
+            let mut t = 0.0;
+            while lap_pos(t, 30.0) < cell {
+                t += 0.001;
+            }
+            t
+        };
+        let mid = at(15.0) - at(14.0);
+        let last = at(30.0) - at(29.0);
+        assert!((mid - 1.0 / SCROLL_SPEED).abs() < 0.01, "{mid}");
+        assert!(last > mid * 2.0, "the last step is slower: {last} vs {mid}");
+    }
+
+    #[test]
     fn short_text_never_scrolls() {
         assert_eq!(marquee("Re-Plica", 20, Some(Duration::from_secs(9))), "Re-Plica");
     }
@@ -1137,7 +1329,15 @@ mod tests {
             let out = marquee(s, 12, Some(Duration::from_millis(ms)));
             assert_eq!(UnicodeWidthStr::width(out.as_str()), 12, "{out:?} at {ms}");
         }
-        assert_eq!(marquee(s, 12, Some(Duration::from_millis(2_250))), "Turtle's Hea");
+        // A quarter second in it's still getting going; a second in it runs.
+        assert_eq!(marquee(s, 12, Some(Duration::from_millis(2_250))), trunc(s, 12));
+        assert_eq!(marquee(s, 12, Some(Duration::from_millis(3_000))), "tle's Heart ");
+    }
+
+    #[test]
+    fn lyrics_wrap_at_words() {
+        assert_eq!(wrap("hum it if you know it", 10), ["hum it if", "you know", "it"]);
+        assert_eq!(wrap("", 10), [""]);
     }
 
     #[test]
