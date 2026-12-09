@@ -1202,7 +1202,7 @@ fn help(buf: &mut Buffer, r: Rect, t: &Theme) {
         ("/", Some("search")),
         ("a", Some("add to queue")),
         ("d", Some("remove from queue")),
-        ("m", Some("artist, album")),
+        ("m", Some("artist, album, radio")),
         ("R", Some("reload")),
     ];
     let end = r.right() - 1;

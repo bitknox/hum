@@ -745,6 +745,26 @@ mod tests {
     }
 
     #[test]
+    fn a_radio_from_the_playing_song_queues_behind_it_without_a_restart() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        playing(&mut app, 3, PlayState::Playing, 61_000);
+        let seed = app.queue.current().unwrap().clone();
+        // The service sends the seed back among the songs like it.
+        let mut radio = tracks(Some(Source::YouTube))[10..20].to_vec();
+        radio.insert(0, seed.clone());
+        app.handle(crate::app::AppMsg::Radio(seed.clone(), Ok(radio)));
+        assert_eq!(app.queue.tracks.len(), 11);
+        assert_eq!(app.queue.current, Some(0));
+        assert_eq!(app.queue.tracks[0].id, seed.id);
+        assert_eq!(app.queue.tracks.iter().filter(|t| t.id == seed.id).count(), 1);
+        assert_eq!(app.now.state, PlayState::Playing);
+        // A restart would put it back at 0.
+        assert!(app.position() >= 61_000);
+    }
+
+    #[test]
     fn home_offers_what_you_last_played_from() {
         let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let _g = _rt.enter();

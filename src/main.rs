@@ -96,6 +96,28 @@ fn main() {
             std::fs::write(file, serde_json::to_string_pretty(&v)?)?;
             Ok(())
         }),
+        ["__radio", source, id] => block(async {
+            // A radio from a song, as each service picks it. Reads only.
+            let cfg = config::Config::load()?;
+            let songs = match *source {
+                "spotify" => {
+                    let sp = spotify::Spotify::connect().await?;
+                    // "first": the newest song in Liked Songs.
+                    let id = if *id == "first" {
+                        sp.liked_songs().await?.first().map(|t| t.id.clone()).unwrap_or_default()
+                    } else {
+                        id.to_string()
+                    };
+                    sp.radio(&id).await?
+                }
+                _ => youtube::YouTube::new(&cfg.cookies_path())?.radio(id).await?,
+            };
+            println!("{} songs", songs.len());
+            for t in songs.iter().take(4) {
+                println!("  {} | {} | {:?} | artist {:?}", t.title, t.artist, t.duration_ms, t.artist_id);
+            }
+            Ok(())
+        }),
         ["__artist", source, id] => block(async {
             // An artist's page as each service sends it, and a song's links. Reads only.
             let cfg = config::Config::load()?;

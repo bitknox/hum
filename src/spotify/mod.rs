@@ -277,6 +277,29 @@ impl Spotify {
         })
     }
 
+    /// Songs like this one: the radio playlist Spotify makes from a song.
+    pub async fn radio(&self, uri: &str) -> Result<Vec<Track>> {
+        let s = self.s().await?;
+        let b = s.spclient().get_radio_for_track(&SpotifyUri::from_uri(uri).map_err(err)?).await.map_err(err)?;
+        let v: Value = serde_json::from_slice(&b)?;
+        let id = v["mediaItems"][0]["uri"]
+            .as_str()
+            .and_then(|u| u.strip_prefix("spotify:playlist:"))
+            .context("Spotify has no radio for this song")?;
+        let list = Collection {
+            source: Source::Spotify,
+            kind: CollectionKind::Playlist,
+            id: id.to_string(),
+            title: String::new(),
+            subtitle: String::new(),
+            artist: None,
+            art: None,
+            spotify_uri: None,
+            mine: false,
+        };
+        self.collection_tracks(&list).await
+    }
+
     /// Where the song's artist and album are, for a song whose list didn't say.
     pub async fn links(&self, uri: &str) -> Result<SongLinks> {
         let t = self.tracks(&[uri.to_string()]).await?;

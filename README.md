@@ -91,6 +91,8 @@ Also in hum:
 - `m` on a song goes to its artist or its album, in now playing too. An artist's page lists
   their best-known songs, then their albums and singles, and on YouTube Music the artists fans
   also play.
+- Start radio, also under `m`, fills the queue with songs like that one, as its service picks
+  them. A song that's already playing carries on.
 - `f` likes the song that's playing on Spotify or YouTube Music itself, so their recommendations
   learn from it. A ♥ shows while it's liked.
 - Titles too long for their column scroll after a pause.
@@ -167,7 +169,7 @@ background is, so set `theme = "light"` there if yours is light.
 | `v` | now playing | `/` | search |
 | `f` | like the song (again to unlike) | `a` | add to queue |
 | `b` | bars on and off | `d` | remove from queue |
-| `l` | lyrics on and off (in now playing) | `m` | a song's artist and album |
+| `l` | lyrics on and off (in now playing) | `m` | a song's artist, album and radio |
 | `q` | quit | `R` | reload |
 | `?` | all keys | | |
 

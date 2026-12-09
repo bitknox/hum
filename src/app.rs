@@ -224,6 +224,8 @@ pub enum AppMsg {
     Loaded(PageKey, Result<(Vec<Row>, Option<String>), PageError>),
     /// Where a song's artist or album is, asked for from its menu.
     Links(MenuItem, Result<SongLinks, String>),
+    /// A radio from the song: songs like it, as its service picks them.
+    Radio(Track, Result<Vec<Track>, String>),
     Search(u64, Source, Result<(Vec<Track>, Vec<Collection>), String>),
     Enqueue(String, Result<Vec<Track>, String>),
     Art(String, Result<image::DynamicImage, String>),
@@ -305,6 +307,12 @@ impl Client {
             Client::Sp(c) => c.artist(id).await,
         }
     }
+    async fn radio(&self, id: &str) -> Result<Vec<Track>> {
+        match self {
+            Client::Yt(c) => c.radio(id).await,
+            Client::Sp(c) => c.radio(id).await,
+        }
+    }
     async fn links(&self, id: &str) -> Result<SongLinks> {
         match self {
             Client::Yt(c) => c.links(id).await,
@@ -318,6 +326,7 @@ impl Client {
 pub enum MenuItem {
     Artist,
     Album,
+    Radio,
 }
 
 impl MenuItem {
@@ -325,6 +334,7 @@ impl MenuItem {
         match self {
             MenuItem::Artist => "Go to the artist",
             MenuItem::Album => "Go to the album",
+            MenuItem::Radio => "Start radio",
         }
     }
 }
@@ -345,7 +355,8 @@ impl SongMenu {
         if !track.album.is_empty() {
             items.push(MenuItem::Album);
         }
-        (!items.is_empty()).then_some(Self { track, items, sel: 0 })
+        items.push(MenuItem::Radio);
+        Some(Self { track, items, sel: 0 })
     }
 
     /// What the item leads to, to show beside it.
@@ -353,6 +364,7 @@ impl SongMenu {
         match item {
             MenuItem::Artist => &self.track.artist,
             MenuItem::Album => &self.track.album,
+            MenuItem::Radio => "songs like this one",
         }
     }
 }
@@ -957,7 +969,7 @@ impl App {
     fn go(&mut self, item: MenuItem, links: SongLinks) {
         let what = match item {
             MenuItem::Artist => "who made this song",
-            MenuItem::Album => "which album this song is on",
+            _ => "which album this song is on",
         };
         if *self.root_key() == PageKey::Settings {
             self.open_root(PageKey::Home);
@@ -987,10 +999,14 @@ impl App {
     fn choose(&mut self) {
         let Some(m) = self.menu.take() else { return };
         let Some(&item) = m.items.get(m.sel) else { return };
+        if item == MenuItem::Radio {
+            self.fetch_radio(m.track);
+            return;
+        }
         let links = SongLinks::of(&m.track);
         let known = match item {
             MenuItem::Artist => links.artist.is_some(),
-            MenuItem::Album => links.album.is_some(),
+            _ => links.album.is_some(),
         };
         if known {
             self.go(item, links);
@@ -1005,6 +1021,42 @@ impl App {
             let r = client.links(&m.track.id).await.map_err(|e| first_line(&e));
             let _ = tx.send(AppMsg::Links(item, r));
         });
+    }
+
+    fn fetch_radio(&mut self, seed: Track) {
+        let Some(client) = self.client(seed.source) else {
+            self.say(Kind::Warn, format!("{} isn't connected", seed.source.name()));
+            return;
+        };
+        self.say(Kind::Info, format!("Starting radio from {}…", seed.title));
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let r = client.radio(&seed.id).await.map_err(|e| first_line(&e));
+            let _ = tx.send(AppMsg::Radio(seed, r));
+        });
+    }
+
+    /// The radio becomes the queue, the song it came from first. A song already playing keeps
+    /// playing; any other starts.
+    fn start_radio(&mut self, seed: Track, mut tracks: Vec<Track>) {
+        tracks.retain(|t| t.id != seed.id);
+        if tracks.is_empty() {
+            self.say(Kind::Warn, format!("{} has no radio for this song", seed.source.name()));
+            return;
+        }
+        let n = tracks.len();
+        let playing = self.now.context.is_none()
+            && self.now.state != PlayState::Idle
+            && self.queue.current().is_some_and(|t| t.id == seed.id);
+        tracks.insert(0, seed.clone());
+        self.queue.replace(tracks, 0);
+        if playing {
+            self.sync_queue_page();
+        } else {
+            self.fails_in_row = 0;
+            self.play_current();
+        }
+        self.say(Kind::Ok, format!("Radio from {}: {} songs", seed.title, thousands(n)));
     }
 
     fn menu_key(&mut self, k: KeyEvent) {
@@ -1665,6 +1717,10 @@ impl App {
             AppMsg::Player(e) => self.on_player(e),
             AppMsg::Media(e) => self.on_media(e),
             AppMsg::Loaded(key, r) => self.on_loaded(key, r),
+            AppMsg::Radio(seed, r) => match r {
+                Ok(tracks) => self.start_radio(seed, tracks),
+                Err(e) => self.say(Kind::Error, e),
+            },
             AppMsg::Links(item, r) => match r {
                 Ok(links) => self.go(item, links),
                 Err(e) => self.say(Kind::Error, e),

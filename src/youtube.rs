@@ -212,6 +212,20 @@ impl YouTube {
         Ok(page)
     }
 
+    /// Songs like this one: YouTube Music's radio from a song, made for the account when it is
+    /// signed in.
+    pub async fn radio(&self, video_id: &str) -> Result<Vec<Track>> {
+        let body = json!({ "videoId": video_id, "playlistId": format!("RDAMVM{video_id}"), "isAudioOnly": true });
+        let v = match self.post("next", body.clone(), &[]).await {
+            Ok(v) => v,
+            Err(_) => self.post_as("next", body, &[], false).await?,
+        };
+        let mut found = Vec::new();
+        walk(&v, "playlistPanelVideoRenderer", &mut found);
+        let mut seen = std::collections::HashSet::new();
+        Ok(found.into_iter().filter_map(parse_panel_video).filter(|t| seen.insert(t.id.clone())).collect())
+    }
+
     /// Where the song's artist and album are, for a song whose list didn't say.
     pub async fn links(&self, video_id: &str) -> Result<SongLinks> {
         let next = self.post_as("next", json!({ "videoId": video_id }), &[], false).await?;
