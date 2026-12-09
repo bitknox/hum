@@ -815,6 +815,25 @@ mod tests {
     }
 
     #[test]
+    fn keys_from_the_config_do_their_action_and_the_old_key_stops() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        app.keys = crate::keys::Keys::new(&std::collections::HashMap::from([("help".into(), "f1".into())]));
+        press(&mut app, KeyCode::Char('?'));
+        assert!(!app.help, "? gave help away");
+        press(&mut app, KeyCode::F(1));
+        assert!(app.help);
+        // Help closes with its own key too.
+        press(&mut app, KeyCode::F(1));
+        assert!(!app.help);
+        // Typing a search takes ? as a letter.
+        press(&mut app, KeyCode::Char('/'));
+        press(&mut app, KeyCode::Char('?'));
+        assert_eq!(app.search.query, "?");
+    }
+
+    #[test]
     fn the_chosen_tab_is_underlined() {
         let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let _g = _rt.enter();

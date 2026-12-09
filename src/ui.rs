@@ -206,14 +206,15 @@ fn pane(buf: &mut Buffer, r: Rect, t: &Theme, title: Option<&str>, rtitle: Optio
 }
 
 fn hints(buf: &mut Buffer, right: u16, y: u16, items: &[(&str, &str)], t: &Theme) -> u16 {
-    let total: u16 = items.iter().map(|(k, l)| width(k) + 1 + width(l)).sum::<u16>() + 2 * (items.len() as u16 - 1);
+    let total: u16 = items.iter().map(|(k, l)| width(&crate::keys::shown(k)) + 1 + width(l)).sum::<u16>()
+        + 2 * (items.len() as u16 - 1);
     let start = right.saturating_sub(total);
     let mut x = start;
     for (i, (k, l)) in items.iter().enumerate() {
         if i > 0 {
             x += 2;
         }
-        x = put(buf, x, y, k, right, t.bold(t.accent));
+        x = put(buf, x, y, &crate::keys::shown(k), right, t.bold(t.accent));
         x = put(buf, x, y, &format!(" {l}"), right, t.dim());
     }
     start
@@ -1342,7 +1343,9 @@ fn help(buf: &mut Buffer, r: Rect, t: &Theme) {
                     put(buf, col, y, k, end, t.dim().add_modifier(Modifier::BOLD));
                 }
                 Some(l) if !k.is_empty() => {
-                    put(buf, col, y, k, end, t.bold(t.accent));
+                    // "n  p" is two keys; each shows as bound.
+                    let k: Vec<String> = k.split("  ").map(crate::keys::shown).collect();
+                    put(buf, col, y, &k.join("  "), end, t.bold(t.accent));
                     put(buf, col + 7, y, l, end, t.of(t.fg));
                 }
                 _ => {}

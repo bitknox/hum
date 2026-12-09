@@ -544,6 +544,7 @@ pub struct App {
     /// The song menu, while it is open.
     pub menu: Option<SongMenu>,
     pub devices: Option<DevicePicker>,
+    pub(crate) keys: crate::keys::Keys,
     pub find: Option<Find>,
     /// The row `d` was pressed on once, and when: a second press takes it out.
     removing: Option<(PageKey, usize, Instant)>,
@@ -616,6 +617,7 @@ impl App {
         tx: UnboundedSender<AppMsg>,
     ) -> Self {
         let volume = cfg.volume.min(100);
+        let keys = crate::keys::Keys::new(&cfg.keys);
         let mut app = App {
             cfg,
             theme,
@@ -662,6 +664,7 @@ impl App {
             menu: None,
             find: None,
             removing: None,
+            keys,
             devices: None,
             restored: None,
             seek_on_start: None,
@@ -705,6 +708,9 @@ impl App {
         self.check_updates();
         self.start_mpv();
         self.start_soloist();
+        if let Some(p) = self.keys.problems.first().cloned() {
+            self.say(Kind::Warn, p);
+        }
 
         let (mtx, mut mrx) = mpsc::unbounded_channel::<MediaControlEvent>();
         let tx = self.tx.clone();
@@ -2294,6 +2300,20 @@ impl App {
             self.quit = true;
             return;
         }
+        // Words being typed take every key as it is.
+        let typing = self.find.is_some()
+            || self.search.editing
+            || self.settings.edit.is_some()
+            || self.menu.as_ref().and_then(|m| m.picker.as_ref()).is_some_and(|p| p.naming.is_some());
+        let k = if typing {
+            k
+        } else {
+            match self.keys.translate(k) {
+                Some(k) => k,
+                None => return,
+            }
+        };
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         if self.menu.is_some() {
             self.menu_key(k);
             return;
@@ -2785,20 +2805,25 @@ impl App {
                 Takes::OutOf(list.unwrap(), t, nth)
             }
             _ => {
-                self.say(Kind::Info, "d takes songs out of the queue, your liked songs and your own playlists.");
+                let d = crate::keys::shown("d");
+                self.say(
+                    Kind::Info,
+                    format!("{d} takes songs out of the queue, your liked songs and your own playlists."),
+                );
                 return;
             }
         };
         let again = self.removing.take().is_some_and(|(k, s, at)| k == key && s == sel && at.elapsed().as_secs() < 5);
         if !again {
             self.removing = Some((key, sel, Instant::now()));
+            let d = crate::keys::shown("d");
             let ask = match &what {
-                Takes::Unlike(t) => format!("Press d again to unlike {}.", t.title),
-                Takes::OutOf(c, t, _) => format!("Press d again to take {} out of {}.", t.title, c.title),
+                Takes::Unlike(t) => format!("Press {d} again to unlike {}.", t.title),
+                Takes::OutOf(c, t, _) => format!("Press {d} again to take {} out of {}.", t.title, c.title),
                 Takes::Delete(c) if c.source == Source::Spotify => {
-                    format!("Press d again to delete {} from your Spotify library.", c.title)
+                    format!("Press {d} again to delete {} from your Spotify library.", c.title)
                 }
-                Takes::Delete(c) => format!("Press d again to delete {} from YouTube Music.", c.title),
+                Takes::Delete(c) => format!("Press {d} again to delete {} from YouTube Music.", c.title),
             };
             self.say(Kind::Warn, ask);
             return;

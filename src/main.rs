@@ -5,6 +5,7 @@ mod bars;
 mod config;
 mod control;
 mod discord;
+mod keys;
 mod media;
 mod model;
 mod platform;

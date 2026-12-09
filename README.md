@@ -203,6 +203,22 @@ to send it there.
 `←` and `→` only ever move between places: the tabs, and the lists inside the YouTube Music
 and Spotify tabs. Nothing else takes them over.
 
+Any other key can move. In the config file, `[keys]` gives an action a new key, and its old key
+stops doing it:
+
+```toml
+[keys]
+next = "ctrl+n"
+like = "L"
+```
+
+A key is a letter, `space`, `ctrl+x`, `alt+x`, `shift+up`, `f1` to `f12`, `pageup` and the like.
+The actions: `play_pause`, `next`, `previous`, `seek_back`, `seek_ahead`, `volume_down`,
+`volume_up`, `shuffle`, `repeat`, `like`, `bars`, `lyrics`, `now_playing`, `song_menu`, `search`,
+`find`, `reload`, `devices`, `copy_link`, `add_to_queue`, `remove`, `move_down`, `move_up`,
+`down`, `up`, `top`, `bottom`, `half_down`, `half_up`, `help` and `quit`. `?` shows the keys as
+you set them.
+
 ## From outside
 
 `hum play`, `hum pause`, `hum toggle`, `hum next` and `hum prev` control the hum that's running,

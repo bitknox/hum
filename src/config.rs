@@ -28,6 +28,8 @@ pub struct Config {
     /// Override a colour role with an ANSI slot (0-255) or "#rrggbb":
     /// accent, live, secondary, chrome, youtube, spotify, ok, warn, error.
     pub colors: std::collections::HashMap<String, toml::Value>,
+    /// Action name to key, such as `next = "ctrl+n"`. See `keys::ACTIONS`.
+    pub keys: std::collections::HashMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -71,6 +73,7 @@ impl Default for Config {
             discord: true,
             check_updates: true,
             colors: Default::default(),
+            keys: Default::default(),
         }
     }
 }
@@ -195,6 +198,10 @@ check_updates = true              # say in Settings when a newer hum is out
 # [colors]                        # ANSI slot (0-255) or "#rrggbb" per role
 # accent = 4
 # live = 6
+
+# [keys]                          # an action's key: a letter, "ctrl+x", "alt+x", "space", "f5"
+# next = "ctrl+n"                 # the README lists every action
+# like = "L"
 
 [youtube]
 enabled = true
