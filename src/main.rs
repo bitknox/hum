@@ -379,7 +379,7 @@ fn main() {
             Ok(())
         }
         ["-V" | "--version"] => {
-            println!("hum {}", env!("CARGO_PKG_VERSION"));
+            println!("hum {}", crate::update::version());
             Ok(())
         }
         _ => {

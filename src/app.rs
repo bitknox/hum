@@ -2069,7 +2069,7 @@ impl App {
         }
         let tx = self.tx.clone();
         tokio::spawn(async move {
-            let newer = crate::update::latest().await.and_then(|l| crate::update::newer_than_this(&l));
+            let newer = crate::update::newer().await;
             let _ = tx.send(AppMsg::Newer(newer));
         });
     }
