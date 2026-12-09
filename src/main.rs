@@ -137,6 +137,26 @@ fn main() {
             }
             Ok(())
         }),
+        ["__playlist_test", "spotify"] => block(async {
+            // Writes: makes "hum test" with a liked song, adds a second, tries the first again,
+            // reads it back, then takes it out of the account's playlists. Prints titles only.
+            let sp = spotify::Spotify::connect().await?;
+            let liked = sp.liked_songs().await?;
+            let (a, b) = (&liked[0], &liked[1]);
+            println!("songs: {} / {} (ids are uris: {})", a.title, b.title, a.id.starts_with("spotify:track:"));
+            let list = sp.new_playlist("hum test", &a.id).await?;
+            println!("made {}", list.id);
+            let mine = sp.own_playlists().await?;
+            println!("in own playlists: {}", mine.iter().any(|(c, _)| c.id == list.id));
+            println!("add second: {}", sp.add_to_playlist(&list.id, &b.id).await?);
+            println!("add first again: {}", sp.add_to_playlist(&list.id, &a.id).await?);
+            let songs = sp.collection_tracks(&list).await?;
+            println!("reads back: {:?}", songs.iter().map(|t| t.title.as_str()).collect::<Vec<_>>());
+            sp.drop_playlist(&list.id).await?;
+            let after = sp.playlists().await?;
+            println!("still listed after removing: {}", after.iter().any(|c| c.id == list.id));
+            Ok(())
+        }),
         ["__artist", source, id] => block(async {
             // An artist's page as each service sends it, and a song's links. Reads only.
             let cfg = config::Config::load()?;

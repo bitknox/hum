@@ -16,8 +16,7 @@ use librespot_metadata::{Album, Metadata};
 use librespot_protocol::extended_metadata::{BatchedEntityRequest, EntityRequest, ExtensionQuery};
 use librespot_protocol::extension_kind::ExtensionKind;
 use librespot_protocol::playlist4_external::{
-    Add, Delta, Item, ItemAttributes, ListAttributes, ListAttributesPartialState, ListChanges, Op, SelectedListContent,
-    UpdateListAttributes, op,
+    Add, Delta, Item, ItemAttributes, ListChanges, Op, Rem, SelectedListContent, op,
 };
 use protobuf::{EnumOrUnknown, Message};
 use serde_json::{Value, json};
@@ -233,35 +232,31 @@ impl Spotify {
     /// A new playlist holding the song, at the top of the account's playlists.
     pub async fn new_playlist(&self, name: &str, uri: &str) -> Result<Collection> {
         let s = self.s().await?;
-        let me = s.username();
-        let id = librespot_core::SpotifyId { id: rand::random::<u128>() };
-        let attrs = Op {
-            kind: Some(EnumOrUnknown::new(op::Kind::UPDATE_LIST_ATTRIBUTES)),
-            update_list_attributes: protobuf::MessageField::some(UpdateListAttributes {
-                new_attributes: protobuf::MessageField::some(ListAttributesPartialState {
-                    values: protobuf::MessageField::some(ListAttributes {
-                        name: Some(name.to_string()),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        // A list that doesn't exist yet starts from this revision; posting to it makes it.
-        let root = [&[0u8; 4][..], b"root"].concat();
-        let make = self.changes(root, vec![attrs, add_op(uri, &me, false)]);
-        s.spclient().post_playlist_changes(&id, &make).await.map_err(err)?;
-        let list = format!("spotify:playlist:{}", id.to_base62());
+        // Spotify picks the playlist's id; the web player asks the same way.
+        let body = json!({ "ops": [{
+            "kind": op::Kind::UPDATE_LIST_ATTRIBUTES as i32,
+            "updateListAttributes": { "newAttributes": { "values": { "name": name } } },
+        }] });
+        let mut headers = http::HeaderMap::new();
+        headers.insert(http::header::CONTENT_TYPE, http::HeaderValue::from_static("application/json"));
+        headers.insert(http::header::ACCEPT, http::HeaderValue::from_static("application/json"));
+        let bytes = s
+            .spclient()
+            .request(&http::Method::POST, "/playlist/v2/playlist", Some(headers), Some(&serde_json::to_vec(&body)?))
+            .await
+            .map_err(err)?;
+        let reply: Value = serde_json::from_slice(&bytes).context("Spotify's answer to making a playlist")?;
+        let list = reply["uri"].as_str().context("Spotify made no playlist")?.to_string();
+        let id = list.strip_prefix("spotify:playlist:").context("Spotify made something that isn't a playlist")?;
+        self.add_to_playlist(id, uri).await?;
         let bytes = s.spclient().get_rootlist(0, Some(1)).await.map_err(err)?;
         let rootlist = SelectedListContent::parse_from_bytes(&bytes)?;
-        let save = self.changes(rootlist.revision().to_vec(), vec![add_op(&list, &me, true)]);
+        let save = self.changes(rootlist.revision().to_vec(), vec![save_op(&list)]);
         s.spclient().post_rootlist_changes(&save).await.map_err(err)?;
         Ok(Collection {
             source: Source::Spotify,
             kind: CollectionKind::Playlist,
-            id: id.to_base62(),
+            id: id.to_string(),
             title: name.to_string(),
             subtitle: "Yours".into(),
             artist: None,
@@ -269,6 +264,30 @@ impl Spotify {
             spotify_uri: None,
             mine: true,
         })
+    }
+
+    /// Takes a playlist out of the account's playlists, as Remove from Your Library does.
+    pub async fn drop_playlist(&self, id: &str) -> Result<()> {
+        let s = self.s().await?;
+        let bytes = s.spclient().get_rootlist(0, Some(100_000)).await.map_err(err)?;
+        let list = SelectedListContent::parse_from_bytes(&bytes)?;
+        let uri = format!("spotify:playlist:{id}");
+        let Some(i) = list.contents.items.iter().position(|it| it.uri() == uri) else {
+            bail!("{uri} isn't in the account's playlists");
+        };
+        let rem = Op {
+            kind: Some(EnumOrUnknown::new(op::Kind::REM)),
+            rem: protobuf::MessageField::some(Rem {
+                from_index: Some(i as i32),
+                length: Some(1),
+                items: vec![Item { uri: Some(uri), ..Default::default() }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let changes = self.changes(list.revision().to_vec(), vec![rem]);
+        s.spclient().post_rootlist_changes(&changes).await.map_err(err)?;
+        Ok(())
     }
 
     fn changes(&self, base: Vec<u8>, ops: Vec<Op>) -> ListChanges {
@@ -502,6 +521,20 @@ fn add_op(uri: &str, me: &str, first: bool) -> Op {
             }],
             add_last: Some(!first),
             add_first: Some(first),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// Puts a playlist first in the account's playlists. Spotify refuses the item attributes a
+/// song in a playlist carries here.
+fn save_op(uri: &str) -> Op {
+    Op {
+        kind: Some(EnumOrUnknown::new(op::Kind::ADD)),
+        add: protobuf::MessageField::some(Add {
+            items: vec![Item { uri: Some(uri.to_string()), ..Default::default() }],
+            add_first: Some(true),
             ..Default::default()
         }),
         ..Default::default()
