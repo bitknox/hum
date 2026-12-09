@@ -212,6 +212,12 @@ body { margin: 0; background: var(--ground); }
 .np__hints b { font-weight: 700; }
 .np__hints > span { display: flex; gap: 2ch; }
 .np__hints kbd { font: inherit; font-weight: 700; color: var(--hi); }
+/* l and b, as in hum: without lyrics the player centres in the whole window; without bars the
+   cover takes their three rows. */
+.np[data-lyrics="off"] .np__lyrics, .np[data-bars="off"] .np__bars { display: none; }
+.np[data-lyrics="off"] :is(.np__cover, .np__bars) { left: 50%; }
+.np[data-lyrics="off"] :is(.np__title, .np__time, .np__vol) { width: 100%; }
+.np[data-bars="off"] .np__cover { width: calc(15 * var(--row)); height: calc(15 * var(--row)); }
 
 /* One of hum's panes: a rounded border with its title set into the top line. */
 .pane { position: relative; border: 1px solid var(--line-strong); border-radius: var(--radius-window); padding: var(--space-16) var(--space-12); }
@@ -294,6 +300,7 @@ body { margin: 0; background: var(--ground); }
   .np__note { top: calc(2 * var(--row)); }
   .np__time { order: 2; margin-top: var(--row); }
   .np__vol, .np__hints { display: none; }
+  .np[data-bars="off"] .np__cover { width: calc(11 * var(--row)); height: calc(11 * var(--row)); }
   .signin { padding-top: var(--space-16); }
 }
 
