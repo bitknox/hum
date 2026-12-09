@@ -181,7 +181,7 @@ const mark =
       <div class="wrap">
         <section class="cli">
           <!-- The wire from the desktop to what hum tells the system; a pulse runs down it with each command. -->
-          <svg class="cli__wire" aria-hidden="true"><path class="cli__wire-base" /><path class="cli__wire-pulse" /></svg>
+          <svg class="cli__wire" aria-hidden="true"><path class="cli__wire-base" /><path class="cli__wire-pulse" /><circle r="3.5" /><circle r="3.5" /></svg>
           <div class="split">
             <div class="split__text">
               <h2 class="title">Skip from anywhere.</h2>
@@ -304,6 +304,9 @@ const mark =
             const x1 = Math.min(d.left + 64, d.right - 64) - c.left, y1 = d.bottom - c.top;
             const x2 = n.left + n.width / 2 - c.left, y2 = n.top - c.top, h = (y2 - y1) / 2;
             for (const p of wire) p.setAttribute("d", `M${x1} ${y1}C${x1} ${y1 + h} ${x2} ${y2 - h} ${x2} ${y2}`);
+            const [a, b] = cli.querySelectorAll(".cli__wire circle");
+            a.setAttribute("cx", String(x1)), a.setAttribute("cy", String(y1));
+            b.setAttribute("cx", String(x2)), b.setAttribute("cy", String(y2));
           };
           draw();
           new ResizeObserver(draw).observe(cli);

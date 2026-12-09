@@ -256,6 +256,8 @@ body { margin: 0; background: var(--ground); }
 .cli__wire { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; fill: none; stroke-linecap: round; }
 .cli__wire-base { stroke: var(--line-strong); stroke-width: 1.5; stroke-dasharray: 2 6; }
 .cli__wire-pulse { stroke: var(--accent); stroke-width: 2.5; stroke-dasharray: 0 1; }
+/* A solid dot at each end, where the wire meets the desktop and the notification. */
+.cli__wire circle { fill: var(--line-strong); stroke: none; }
 .cli .split { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); }
 /* A desktop in the navy of the panels above: a status bar along its top, the terminal a window on it.
    Dark in both themes, as the windows are. */
@@ -321,6 +323,7 @@ body { margin: 0; background: var(--ground); }
    each line, and above the footer it has played out, like the wordmark's tail. */
 .divider { height: 32px; }
 .divider .hum-wave__played { height: 2px; }
+.divider .hum-wave__rest { margin-left: 0; }
 .divider svg { width: 72px; height: 24px; }
 .divider path { stroke-width: 2.5; stroke-dasharray: 140; }
 .footer .divider { margin-bottom: var(--space-4); }
