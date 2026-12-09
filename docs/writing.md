@@ -17,8 +17,9 @@ condenses the maintainer's humanizer guide.
 - Have opinions about hum's own choices and say why, plainly: one queue for both services, the
   keyboard for everything, no hum account.
 - No first person, not even in the README.
-- App strings stay short. Voice there means plain, exact wording in labels, empty states and
-  errors, not jokes. An error says what happened and what to do next.
+- Play is welcome. A bit of wit in an empty state, a headline or the README makes hum sound
+  like someone made it. Keep it short and let it sit next to the facts, not in their place.
+- App strings stay short. An error says what happened and what to do next.
 
 ## Patterns to cut
 
