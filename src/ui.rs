@@ -1172,7 +1172,11 @@ fn list(buf: &mut Buffer, app: &mut App, x: u16, head_y: u16, y: u16, w: u16, h:
         let n = page.rows.iter().filter(|r| r.selectable()).count();
         let at = page.rows[..=page.sel.min(page.rows.len() - 1)].iter().filter(|r| r.selectable()).count();
         let s = format!("{} of {}", crate::app::thousands(at), crate::app::thousands(n));
-        rput(buf, right, head_y, &s, t.dim());
+        // Only where the heading left room for it, two columns clear of the list names.
+        let from = right.saturating_sub(width(&s) + 2);
+        if (from..right).all(|cx| buf.cell((cx, head_y)).is_none_or(|c| c.symbol() == " ")) {
+            rput(buf, right, head_y, &s, t.dim());
+        }
     }
 
     let cols = Cols::new(w, w >= 90, is_queue || is_search);
