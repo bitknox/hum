@@ -231,9 +231,11 @@ body { margin: 0; background: var(--ground); }
   .term__art { position: absolute; object-fit: cover; }
   .term__art[hidden] { display: none; }
   /* The edge to drag, wider than it looks. */
-  .term__edge { position: absolute; top: 0; bottom: 0; right: -16px; width: 32px; display: grid; place-items: center; cursor: ew-resize; touch-action: none; }
-  .term__edge i { width: 4px; height: 48px; border-radius: 2px; background: var(--line-strong); transition: background 0.15s ease, height 0.2s var(--ease-settle); }
-  .term__edge:hover i, .term__edge.held i { background: var(--accent); height: 72px; }
+  .term__edge { position: absolute; top: 0; bottom: 0; right: -32px; width: 32px; display: grid; place-items: center; cursor: ew-resize; touch-action: none; }
+  /* A grip just outside the window, in the accent at rest, so the window reads as one to
+     resize without anything moving. */
+  .term__edge i { width: 8px; height: 56px; background: linear-gradient(to right, var(--accent) 0 3px, transparent 3px 5px, var(--accent) 5px 8px); transition: height 0.2s var(--ease-settle); }
+  .term__edge:hover i, .term__edge.held i { height: 80px; }
   .term__edge:focus-visible { outline: none; }
   .term__edge:focus-visible i { outline: 2px solid var(--accent); outline-offset: 4px; }
   /* What a terminal shows while it resizes. */
