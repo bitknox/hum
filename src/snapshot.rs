@@ -1191,6 +1191,35 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_menu_sends_the_cover_again() {
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        playing(&mut app, 0, PlayState::Playing, 0);
+        app.picker = Some(ratatui_image::picker::Picker::halfblocks());
+        app.demo_cover(demo_cover());
+        app.full = true;
+        let area = ratatui::layout::Rect::new(0, 0, 120, 30);
+        render(&mut app, 120, 30).unwrap();
+        assert!(app.art_rect.is_some());
+        assert!(app.cover_to_resend(area).is_none());
+
+        // The menu sits over the middle of the cover.
+        press(&mut app, KeyCode::Char('m'));
+        render(&mut app, 120, 30).unwrap();
+        assert!(app.art_hidden.is_some());
+        assert!(app.cover_to_resend(area).is_none(), "the menu still hides it");
+
+        // Closed, the cells it hid need the cover again.
+        press(&mut app, KeyCode::Char('m'));
+        let (at, _) = app.cover_to_resend(area).expect("cover sent again");
+        assert_eq!(Some(at), app.art_rect.map(|r| r.as_position()));
+        render(&mut app, 120, 30).unwrap();
+        assert!(app.art_hidden.is_none());
+        assert!(app.cover_to_resend(area).is_none());
+    }
+
+    #[test]
     fn the_playlist_picker_names_a_new_list_and_knows_where_the_song_is() {
         let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let _g = _rt.enter();

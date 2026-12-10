@@ -13,10 +13,11 @@ use crate::spotify::{Device, Spotify};
 use crate::theme::Theme;
 use crate::youtube::YouTube;
 use anyhow::Result;
+use ratatui::buffer::{Buffer, Cell};
 use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use ratatui::style::Color;
 use ratatui_image::picker::Picker;
 use ratatui_image::protocol::Protocol;
@@ -827,8 +828,10 @@ pub struct App {
     art: Option<(Rect, Protocol)>,
     /// A colour taken from the cover, for the full-screen view.
     pub art_color: Option<Color>,
-    /// Where the cover went last frame (for snapshots).
+    /// Where the cover went last frame.
     pub art_rect: Option<Rect>,
+    /// The part of the cover an overlay hid last frame.
+    pub art_hidden: Option<Rect>,
     media: Option<Media>,
     pub(crate) discord: Option<crate::discord::Discord>,
     pub(crate) listenbrainz: Option<crate::listenbrainz::ListenBrainz>,
@@ -943,6 +946,7 @@ impl App {
             art: None,
             art_color: None,
             art_rect: None,
+            art_hidden: None,
             media: None,
             discord: None,
             // Tests never send listens.
@@ -1191,6 +1195,25 @@ impl App {
         self.art.as_ref().map(|(_, p)| p)
     }
 
+    /// The cell that sends the cover to the terminal, if the part an overlay hid last frame
+    /// shows again this frame.
+    ///
+    /// Sixel and iTerm2 covers live in their first cell and the rest are skipped, so once
+    /// they're on screen ratatui never redraws the cells under them. When an overlay that hid
+    /// part of the cover closes or shrinks, those cells keep the overlay until the cover is
+    /// sent again.
+    pub fn cover_to_resend(&self, area: Rect) -> Option<(Position, Cell)> {
+        let hid = self.art_hidden?;
+        if crate::ui::overlay_area(self, area).is_some_and(|o| o.intersection(hid) == hid) {
+            return None;
+        }
+        let r = self.art_rect?;
+        let (_, p) = self.art.as_ref().filter(|(at, _)| at.as_size() == r.as_size())?;
+        let mut buf = Buffer::empty(r);
+        ratatui::widgets::Widget::render(ratatui_image::Image::new(p), r, &mut buf);
+        Some((r.as_position(), buf[r.as_position()].clone()))
+    }
+
     /// Cell width / height, to keep covers square.
     pub fn cell_aspect(&self) -> f32 {
         match &self.picker {
@@ -1263,6 +1286,12 @@ impl App {
     pub(crate) fn demo_home(&mut self, recent: Vec<Collection>, mixes: Vec<(String, Vec<Collection>)>) {
         self.recent = recent;
         self.home_mixes = Some(mixes);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn demo_cover(&mut self, img: image::DynamicImage) {
+        self.art_img = Some(img);
+        self.art = None;
     }
 
     pub(crate) fn demo_open(&mut self, key: PageKey, sel: usize) {
@@ -3665,6 +3694,10 @@ pub async fn run(
     }
     loop {
         app.sync();
+        if let Some((at, cell)) = app.cover_to_resend(terminal.get_frame().area()) {
+            use ratatui::backend::Backend;
+            terminal.backend_mut().draw(std::iter::once((at.x, at.y, &cell)))?;
+        }
         terminal.draw(|f| crate::ui::draw(f, &mut app))?;
         // Scrolling text sets the pace while it moves, so each cell's step lands on a frame.
         let frame = crate::ui::take_next_step().map_or(std::time::Duration::from_millis(100), |d| {

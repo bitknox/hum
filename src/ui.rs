@@ -260,6 +260,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
     let t = app.theme;
     app.art_rect = None;
+    app.art_hidden = None;
     app.hits.borrow_mut().clear();
     if area.width < 80 || area.height < 24 {
         let buf = f.buffer_mut();
@@ -297,35 +298,47 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let margin = if app.full || w >= STAGE_MIN_W && h >= STAGE_MIN_H { 3 } else { 2 };
     status_line(f.buffer_mut(), app, Rect::new(margin, h - 1, w - 2 * margin, 1));
 
-    if app.help {
-        let (hw, hh) = (64, 21);
-        let r = Rect::new(w.saturating_sub(hw) / 2, h.saturating_sub(hh) / 2, hw, hh).intersection(area);
+    let overlay = overlay_area(app, area);
+    if let Some(r) = overlay {
         f.render_widget(Clear, r);
-        help(f.buffer_mut(), r, &t);
         hit(app, r, Hit::Overlay);
+    }
+    if let Some(r) = overlay.filter(|_| app.help) {
+        help(f.buffer_mut(), r, &t);
+    } else if let Some(r) = overlay.filter(|_| app.menu.is_some()) {
+        if let Some(c) = song_menu(f.buffer_mut(), r, app) {
+            f.set_cursor_position(c);
+        }
+    } else if let (Some(r), Some(p)) = (overlay, &app.devices) {
+        device_picker(f.buffer_mut(), r, app, p);
+    } else if let Some(c) = cursor {
+        f.set_cursor_position(c);
+    }
+    app.art_hidden = overlay.zip(app.art_rect).map(|(o, a)| o.intersection(a)).filter(|r| !r.is_empty());
+}
+
+/// Where help, the song menu or the device picker goes on a screen of this size.
+pub fn overlay_area(app: &App, area: Rect) -> Option<Rect> {
+    let (w, h) = (area.width, area.height);
+    if w < 80 || h < 24 {
+        return None;
+    }
+    let (ow, oh) = if app.help {
+        (64, 21)
     } else if let Some(m) = &app.menu {
         let rows = match &m.picker {
             None => m.items.len(),
             Some(p) if p.naming.is_some() => 1,
             Some(p) => p.lists.as_ref().map_or(1, |l| l.len() + 1),
         };
-        let (mw, mh) = (56, (rows as u16 + 5).min(h.saturating_sub(4)));
-        let r = Rect::new(w.saturating_sub(mw) / 2, h.saturating_sub(mh) / 2, mw, mh).intersection(area);
-        f.render_widget(Clear, r);
-        hit(app, r, Hit::Overlay);
-        if let Some(c) = song_menu(f.buffer_mut(), r, app) {
-            f.set_cursor_position(c);
-        }
+        (56, (rows as u16 + 5).min(h.saturating_sub(4)))
     } else if let Some(p) = &app.devices {
         let rows = p.list.as_ref().map_or(1, |l| l.len().max(1));
-        let (mw, mh) = (56, (rows as u16 + 5).min(h.saturating_sub(4)));
-        let r = Rect::new(w.saturating_sub(mw) / 2, h.saturating_sub(mh) / 2, mw, mh).intersection(area);
-        f.render_widget(Clear, r);
-        hit(app, r, Hit::Overlay);
-        device_picker(f.buffer_mut(), r, app, p);
-    } else if let Some(c) = cursor {
-        f.set_cursor_position(c);
-    }
+        (56, (rows as u16 + 5).min(h.saturating_sub(4)))
+    } else {
+        return None;
+    };
+    Some(Rect::new(w.saturating_sub(ow) / 2, h.saturating_sub(oh) / 2, ow, oh).intersection(area))
 }
 
 /// `c`: where Spotify plays, to move it.
