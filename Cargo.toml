@@ -50,13 +50,16 @@ libc = "0.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc = "0.2.7"
 
-# A hidden window for the media keys, and reading the terminal's answers from the console.
+# A hidden window for the media keys, reading the terminal's answers from the console, and
+# reading the clipboard.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_Console",
+    "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }

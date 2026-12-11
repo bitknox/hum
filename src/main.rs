@@ -5,6 +5,7 @@ mod bars;
 mod config;
 mod control;
 mod discord;
+mod guide;
 mod keys;
 mod listenbrainz;
 mod lrclib;
@@ -33,6 +34,7 @@ const USAGE: &str = "hum: play your YouTube Music and Spotify libraries
 
 Usage:
   hum                                  start the player
+  hum setup                            set up everything, one step at a time
   hum login youtube                    sign in to YouTube Music in a window hum opens
   hum login youtube --browser <name>   or copy the sign-in from a browser you use
   hum login spotify                    sign in to Spotify with a code
@@ -86,6 +88,8 @@ fn main() {
             println!("liked {}", yt.liked_songs().await?.len());
             println!("playlists {}", yt.playlists().await?.len());
             println!("albums {}", yt.albums().await?.len());
+            let mixes = yt.made_for_you().await?;
+            println!("made for you {} in {} shelves", mixes.iter().map(|(_, l)| l.len()).sum::<usize>(), mixes.len());
             Ok(())
         }),
         ["__bars"] => {
@@ -374,6 +378,7 @@ fn main() {
         ["login", "soloist"] => setup::login_soloist(),
         ["login", "listenbrainz"] => block(setup::login_listenbrainz()),
         ["soloist", "download"] => block(setup::soloist_download()),
+        ["setup"] => block(setup::guided()),
         ["doctor"] => block(setup::doctor()),
         [cmd] if control::COMMANDS.contains(cmd) => block(async {
             let v = control::send(cmd).await?;

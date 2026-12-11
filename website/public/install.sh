@@ -81,9 +81,11 @@ case ":$PATH:" in
 esac
 
 missing=""
-for tool in mpv yt-dlp deno; do
+for tool in mpv yt-dlp; do
   command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
 done
+# yt-dlp runs YouTube Music's scripts with Deno, or with Node or Bun when hum tells it to.
+command -v deno >/dev/null 2>&1 || command -v node >/dev/null 2>&1 || command -v bun >/dev/null 2>&1 || missing="$missing deno"
 if [ -n "$missing" ]; then
   say ""
   say "YouTube Music also needs:$missing"
@@ -94,4 +96,4 @@ if [ -n "$missing" ]; then
   fi
 fi
 say ""
-say "Then run: hum login youtube (or hum login spotify), and hum."
+say "Then run hum. The first time, it takes you through the rest, one step at a time."

@@ -277,7 +277,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
 
     let (w, h) = (area.width, area.height);
-    let cursor = if app.full {
+    let cursor = if app.guide.is_some() {
+        guide_view(f.buffer_mut(), app, area)
+    } else if app.full {
         full_view(f, app);
         None
     } else if w >= STAGE_MIN_W && h >= STAGE_MIN_H {
@@ -295,7 +297,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         c
     };
 
-    let margin = if app.full || w >= STAGE_MIN_W && h >= STAGE_MIN_H { 3 } else { 2 };
+    let margin = if app.full || app.guide.is_some() || w >= STAGE_MIN_W && h >= STAGE_MIN_H { 3 } else { 2 };
     status_line(f.buffer_mut(), app, Rect::new(margin, h - 1, w - 2 * margin, 1));
 
     let overlay = overlay_area(app, area);
@@ -1435,6 +1437,12 @@ fn status_line(buf: &mut Buffer, app: &App, r: Rect) {
             Some(p) if p.naming.is_some() => &[("enter", "make it"), ("esc", "back")],
             Some(_) => &[("enter", "add"), ("esc", "back")],
         }
+    } else if app.guide.is_some() && app.settings.edit.is_none() {
+        if app.setup_done() {
+            &[("enter", "start listening"), ("esc", "close")]
+        } else {
+            &[("↑ ↓", "move"), ("esc", "later")]
+        }
     } else if app.full {
         &[
             ("v", "library"),
@@ -1512,6 +1520,151 @@ fn status_line(buf: &mut Buffer, app: &App, r: Rect) {
     }
 }
 
+/// The setup screen: each service's steps, what the selected one does, and the way out.
+fn guide_view(buf: &mut Buffer, app: &mut App, area: Rect) -> Option<Position> {
+    use crate::guide::{STEPS, Step};
+    let t = app.theme;
+    let cw = area.width.saturating_sub(8).min(84);
+    let x = (area.width - cw) / 2;
+    let right = x + cw;
+    put(buf, x + 3, 1, "Set up hum", right, t.bold(t.fg));
+    let left = match app.steps_left() {
+        _ if !app.cfg.youtube.enabled && !app.cfg.spotify.enabled => "Pick a service to use".to_string(),
+        0 => "✓ All set".to_string(),
+        1 => "1 step left".to_string(),
+        n => format!("{n} steps left"),
+    };
+    put(buf, x + 3, 2, &left, right, t.dim());
+
+    let sel = app.guide.as_ref().map_or(0, |g| g.sel);
+    let views: Vec<settings::View> = STEPS.iter().map(|s| app.step_view(*s)).collect();
+    let label_x = x + 3;
+    let value_x = label_x + views.iter().map(|v| width(v.label)).max().unwrap_or(10) + 2;
+    let spinner = app.spinner();
+    let editing = app.settings.edit.clone();
+    let done = app.setup_done();
+    let mut cursor = None;
+    let mut y = 4;
+    for (i, step) in STEPS.iter().enumerate() {
+        let src = step.source();
+        if i == 0 || src != STEPS[i - 1].source() {
+            if i > 0 {
+                y += 1;
+            }
+            put(buf, x + 1, y, "●", right, t.of(src_color(&t, src)));
+            put(buf, x + 3, y, &src.name().to_uppercase(), right, t.dim().add_modifier(Modifier::BOLD));
+            y += 1;
+        }
+        let hot = i == sel && !done;
+        if hot {
+            put(buf, x, y, "▌", right, t.of(t.accent));
+        }
+        let typing = editing
+            .as_ref()
+            .filter(|(item, _)| *item == settings::Item::ApiKey && *step == Step::ApiKey)
+            .map(|(_, text)| text.as_str());
+        let row = RowAt { label_x, value_x, y, right, hot, arrows: false, typing };
+        if let Some(c) = setting_row(buf, &t, spinner, &views[i], row) {
+            cursor = Some(c);
+        }
+        y += 1;
+    }
+
+    y += 1;
+    if let Some(help) = app.step_help(STEPS[sel.min(STEPS.len() - 1)]) {
+        // Backticked words are commands; the accent carries across a wrapped line.
+        let mut command = false;
+        for (i, line) in wrap(&help, cw.saturating_sub(3)).iter().take(4).enumerate() {
+            let mut lx = label_x;
+            for (j, part) in line.split('`').enumerate() {
+                if j > 0 {
+                    command = !command;
+                }
+                lx = put(buf, lx, y + i as u16, part, right, if command { t.of(t.accent) } else { t.dim() });
+            }
+        }
+    }
+    cursor
+}
+
+/// Where a Settings row goes and what state it's in.
+struct RowAt<'a> {
+    label_x: u16,
+    value_x: u16,
+    y: u16,
+    right: u16,
+    /// Selected.
+    hot: bool,
+    /// ← → change the value.
+    arrows: bool,
+    /// Being typed into, with what's typed so far.
+    typing: Option<&'a str>,
+}
+
+/// One row of Settings or the setup screen: the label, then the value with its mark, and the
+/// hint for what a key does when selected. Returns the cursor while the row is typed into.
+fn setting_row(buf: &mut Buffer, t: &Theme, spinner: char, v: &settings::View, r: RowAt) -> Option<Position> {
+    let RowAt { label_x, value_x, y: yy, right, hot, arrows, typing } = r;
+    let lstyle = if hot {
+        t.bold(t.accent)
+    } else if v.tone == Tone::Dim && v.action.is_none() && !v.choice {
+        t.dim()
+    } else {
+        t.of(t.fg)
+    };
+    put(buf, label_x, yy, v.label, value_x - 1, lstyle);
+
+    if let Some(text) = typing {
+        let shown = if v.secret { "•".repeat(text.chars().count().min(32)) } else { text.to_string() };
+        let room = right.saturating_sub(value_x + 2);
+        let shown = if width(&shown) > room {
+            // Keep the end in view while typing.
+            let skip = shown.chars().count().saturating_sub(room as usize);
+            shown.chars().skip(skip).collect()
+        } else {
+            shown
+        };
+        let end = put(buf, value_x, yy, &shown, right, t.of(t.fg));
+        return Some(Position::new(end, yy));
+    }
+
+    let hint_x = if hot {
+        match (arrows, v.action) {
+            (true, _) => hints(buf, right - 1, yy, &[("← →", "change")], t),
+            (false, Some(a)) => hints(buf, right - 1, yy, &[("enter", a)], t),
+            _ => right,
+        }
+    } else {
+        right
+    };
+    let limit = hint_x.saturating_sub(2);
+    let mut vx = value_x;
+    let (icon, color) = match v.tone {
+        Tone::Ok => ("✓ ", t.ok),
+        Tone::Warn => ("! ", t.warn),
+        Tone::Error => ("✗ ", t.error),
+        _ => ("", t.fg),
+    };
+    if v.tone == Tone::Busy {
+        vx = put(buf, vx, yy, &format!("{spinner} "), limit, t.of(t.accent));
+    } else if !icon.is_empty() {
+        vx = put(buf, vx, yy, icon, limit, t.bold(color));
+    }
+    let vstyle = match v.tone {
+        Tone::Dim | Tone::Busy => t.dim(),
+        _ if hot => t.of(t.accent),
+        _ => t.of(t.fg),
+    };
+    if v.choice && hot {
+        vx = put(buf, vx, yy, "‹ ", limit, t.of(t.accent));
+        vx = put(buf, vx, yy, &trunc(&v.value, limit.saturating_sub(vx + 2)), limit, vstyle);
+        put(buf, vx, yy, " ›", limit, t.of(t.accent));
+    } else {
+        put(buf, vx, yy, &trunc(&v.value, limit.saturating_sub(vx)), limit, vstyle);
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 fn settings_pane(buf: &mut Buffer, app: &mut App, x: u16, y: u16, w: u16, h: u16) -> Option<Position> {
     let focused = true;
@@ -1564,65 +1717,11 @@ fn settings_pane(buf: &mut Buffer, app: &mut App, x: u16, y: u16, w: u16, h: u16
                 if sel {
                     put(buf, x, yy, "▌", right, t.of(if focused { t.accent } else { t.chrome }));
                 }
-                let lstyle = if hot {
-                    t.bold(t.accent)
-                } else if v.tone == Tone::Dim && v.action.is_none() && !v.choice {
-                    t.dim()
-                } else {
-                    t.of(t.fg)
-                };
-                put(buf, label_x, yy, v.label, value_x - 1, lstyle);
-
-                // Typing into this field.
-                if let Some((eitem, text)) = editing.as_ref().filter(|(e, _)| e == item) {
-                    let _ = eitem;
-                    let shown = if v.secret { "•".repeat(text.chars().count().min(32)) } else { text.clone() };
-                    let room = right.saturating_sub(value_x + 2);
-                    let shown = if width(&shown) > room {
-                        // Keep the end in view while typing.
-                        let skip = shown.chars().count().saturating_sub(room as usize);
-                        shown.chars().skip(skip).collect()
-                    } else {
-                        shown
-                    };
-                    let end = put(buf, value_x, yy, &shown, right, t.of(t.fg));
-                    cursor = Some(Position::new(end, yy));
-                    continue;
-                }
-
-                let hint_x = if hot {
-                    match (app.arrows_change(*item), v.action) {
-                        (true, _) => hints(buf, right - 1, yy, &[("← →", "change")], &t),
-                        (false, Some(a)) => hints(buf, right - 1, yy, &[("enter", a)], &t),
-                        _ => right,
-                    }
-                } else {
-                    right
-                };
-                let limit = hint_x.saturating_sub(2);
-                let mut vx = value_x;
-                let (icon, color) = match v.tone {
-                    Tone::Ok => ("✓ ", t.ok),
-                    Tone::Warn => ("! ", t.warn),
-                    Tone::Error => ("✗ ", t.error),
-                    _ => ("", t.fg),
-                };
-                if v.tone == Tone::Busy {
-                    vx = put(buf, vx, yy, &format!("{spinner} "), limit, t.of(t.accent));
-                } else if !icon.is_empty() {
-                    vx = put(buf, vx, yy, icon, limit, t.bold(color));
-                }
-                let vstyle = match v.tone {
-                    Tone::Dim | Tone::Busy => t.dim(),
-                    _ if hot => t.of(t.accent),
-                    _ => t.of(t.fg),
-                };
-                if v.choice && hot {
-                    vx = put(buf, vx, yy, "‹ ", limit, t.of(t.accent));
-                    vx = put(buf, vx, yy, &trunc(&v.value, limit.saturating_sub(vx + 2)), limit, vstyle);
-                    put(buf, vx, yy, " ›", limit, t.of(t.accent));
-                } else {
-                    put(buf, vx, yy, &trunc(&v.value, limit.saturating_sub(vx)), limit, vstyle);
+                let typing = editing.as_ref().filter(|(e, _)| e == item).map(|(_, text)| text.as_str());
+                let arrows = app.arrows_change(*item);
+                let row = RowAt { label_x, value_x, y: yy, right, hot, arrows, typing };
+                if let Some(c) = setting_row(buf, &t, spinner, &v, row) {
+                    cursor = Some(c);
                 }
             }
         }
