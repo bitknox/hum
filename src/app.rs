@@ -328,6 +328,8 @@ pub enum AppMsg {
     MovedTo(String, Result<(), String>),
     Art(String, Result<image::DynamicImage, String>),
     Job(Job, Result<String, String>),
+    /// A Soloist API key copied while the setup screen watched the clipboard.
+    KeyCopied(String),
     SpotifyName(String),
     /// The background connect to Spotify finished.
     SpotifyConnected(Result<Arc<Spotify>, String>),
@@ -802,6 +804,8 @@ pub struct App {
     pub liked: Option<(String, Option<bool>)>,
     pub search: SearchState,
     pub help: bool,
+    /// The setup screen, over everything else while it's open.
+    pub guide: Option<crate::guide::Guide>,
     /// The song menu, while it is open.
     pub menu: Option<SongMenu>,
     pub devices: Option<DevicePicker>,
@@ -929,6 +933,7 @@ impl App {
             liked: None,
             search: SearchState { query: String::new(), editing: false, seq: 0, results: HashMap::new(), pending: 0 },
             help: false,
+            guide: None,
             menu: None,
             find: None,
             removing: None,
@@ -1003,6 +1008,9 @@ impl App {
             self.restore(s);
         }
         self.open_root(PageKey::Home);
+        if self.needs_setup() {
+            self.open_guide();
+        }
         for src in [Source::YouTube, Source::Spotify] {
             if self.client(src).is_some() {
                 for key in library_keys(src) {
@@ -1307,7 +1315,7 @@ impl App {
         }
     }
 
-    fn open_root(&mut self, key: PageKey) {
+    pub(crate) fn open_root(&mut self, key: PageKey) {
         if let Some(src) = key.source() {
             self.last_list.insert(src, key.clone());
         }
@@ -2520,6 +2528,7 @@ impl App {
         if self.status.as_ref().is_some_and(|s| Instant::now() > s.until) {
             self.status = None;
         }
+        self.guide_tick();
         self.save_session(false);
         let track = self.current_track().cloned();
         let playing = self.now.state == PlayState::Playing;
@@ -2712,6 +2721,7 @@ impl App {
                 Err(e) => self.say(Kind::Error, e),
             },
             AppMsg::Job(job, r) => self.on_job(job, r),
+            AppMsg::KeyCopied(key) => self.key_copied(key),
             AppMsg::SpotifyName(n) => self.settings.spotify_name = Some(n),
             AppMsg::SpotifyCode(code) => self.settings.spotify_code = Some(code),
             AppMsg::SpotifyConnected(r) => {
@@ -2814,6 +2824,14 @@ impl App {
                 KeyCode::Char('q') => self.quit = true,
                 KeyCode::Char('?') | KeyCode::Esc | KeyCode::Enter => self.help = false,
                 _ => {}
+            }
+            return;
+        }
+        if self.guide.is_some() {
+            if self.settings.edit.is_some() {
+                self.settings_edit_key(k);
+            } else {
+                self.guide_key(k);
             }
             return;
         }
@@ -2929,7 +2947,7 @@ impl App {
     }
 
     pub(crate) fn on_mouse(&mut self, m: MouseEvent) {
-        if !self.cfg.mouse || self.settings.edit.is_some() {
+        if !self.cfg.mouse || self.settings.edit.is_some() || self.guide.is_some() {
             return;
         }
         let here = ratatui::layout::Position::new(m.column, m.row);

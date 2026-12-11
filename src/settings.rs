@@ -41,6 +41,7 @@ pub enum Item {
     SearchPrefer,
     TimedLyrics,
     ListenBrainz,
+    Setup,
 }
 
 pub enum Line {
@@ -77,6 +78,7 @@ pub const LINES: &[Line] = &[
     Line::Item(Item::ListenBrainz),
     Line::Gap,
     Line::Header("HUM", None),
+    Line::Item(Item::Setup),
     Line::Item(Item::Version),
     Line::Item(Item::CheckUpdates),
     Line::Item(Item::Mouse),
@@ -95,6 +97,7 @@ pub enum Job {
     SoloistInstall,
     SoloistKey,
     ListenBrainz,
+    Programs,
 }
 
 /// yt-dlp browser names and how hum shows them.
@@ -188,8 +191,10 @@ impl App {
             Item::UseYouTube => on_off("Use YouTube Music", self.cfg.youtube.enabled),
             Item::UseSpotify => on_off("Use Spotify", self.cfg.spotify.enabled),
             Item::YouTubeAccount => {
-                let (_, _, browser) = self.browser();
-                let mut v = if busy(Job::YouTubeLogin) {
+                let (_, key, browser) = self.browser();
+                let mut v = if busy(Job::YouTubeLogin) && key == "window" {
+                    view("Account", "Waiting for the sign-in", Tone::Busy)
+                } else if busy(Job::YouTubeLogin) {
                     view("Account", format!("Reading your sign-in from {browser}"), Tone::Busy)
                 } else if self.yt.is_some() {
                     let liked = self
@@ -208,7 +213,11 @@ impl App {
                 } else {
                     view("Account", "Not signed in", Tone::Error)
                 };
-                v.action = Some(if self.yt.is_some() { "sign in again" } else { "sign in" });
+                v.action = match () {
+                    _ if busy(Job::YouTubeLogin) => None,
+                    _ if self.yt.is_some() => Some("sign in again"),
+                    _ => Some("sign in"),
+                };
                 v
             }
             Item::Browser => View { choice: true, ..view("Sign in from", self.browser().2, Tone::Plain) },
@@ -237,7 +246,11 @@ impl App {
                 } else {
                     view("Account", "Not signed in", Tone::Error)
                 };
-                v.action = Some(if self.sp.is_some() { "sign in again" } else { "sign in" });
+                v.action = match () {
+                    _ if busy(Job::SpotifyLogin) => None,
+                    _ if self.sp.is_some() => Some("sign in again"),
+                    _ => Some("sign in"),
+                };
                 v
             }
             Item::Player => {
@@ -274,7 +287,7 @@ impl App {
                         _ => view("Soloist API key", "Hidden. Enter a new one to replace it", Tone::Dim),
                     }
                 };
-                v.action = Some("enter key");
+                v.action = Some(if config::soloist_has_key() { "replace" } else { "add" });
                 v.secret = true;
                 v
             }
@@ -357,6 +370,15 @@ impl App {
                 None => view("Version", crate::update::version(), Tone::Plain),
             },
             Item::CheckUpdates => on_off("Look for new versions", self.cfg.check_updates),
+            Item::Setup => {
+                let mut v = if self.setup_done() {
+                    view("Setup", "Done", Tone::Ok)
+                } else {
+                    view("Setup", "Steps left", Tone::Warn)
+                };
+                v.action = Some("open");
+                v
+            }
             Item::EvenVolume => on_off("Even out loudness", self.cfg.youtube.even_volume),
         };
         if source_of(item).is_some_and(|s| !self.source_on(s)) {
@@ -464,7 +486,7 @@ impl App {
         }
     }
 
-    fn activate_setting(&mut self, item: Item) {
+    pub(crate) fn activate_setting(&mut self, item: Item) {
         if source_of(item).is_some_and(|s| !self.source_on(s)) {
             let name = source_of(item).map(Source::name).unwrap_or_default();
             self.say(Kind::Info, format!("Turn on {name} first."));
@@ -505,6 +527,7 @@ impl App {
                 }
                 self.run_job(Job::YouTubeLogin, async move { crate::setup::youtube_cookies(Some(key)).await });
             }
+            Item::Setup => self.open_guide(),
             Item::DeviceName => {
                 let cur = self.cfg.spotify.device_name.clone();
                 self.settings.edit = Some((Item::DeviceName, cur));
@@ -551,7 +574,7 @@ impl App {
         self.run_job(Job::SoloistInstall, async move { crate::setup::install_soloist(&dest).await });
     }
 
-    fn cycle(&mut self, item: Item, dir: i32) {
+    pub(crate) fn cycle(&mut self, item: Item, dir: i32) {
         match item {
             Item::UseYouTube => self.set_source_enabled(Source::YouTube, !self.cfg.youtube.enabled),
             Item::UseSpotify => self.set_source_enabled(Source::Spotify, !self.cfg.spotify.enabled),
@@ -676,7 +699,7 @@ impl App {
         self.build_tabs();
     }
 
-    fn save_edit(&mut self, item: Item, text: String) {
+    pub(crate) fn save_edit(&mut self, item: Item, text: String) {
         let text = text.trim().to_string();
         match item {
             Item::DeviceName if !text.is_empty() => {
@@ -712,7 +735,7 @@ impl App {
         }
     }
 
-    fn run_job<F>(&mut self, job: Job, fut: F)
+    pub(crate) fn run_job<F>(&mut self, job: Job, fut: F)
     where
         F: Future<Output = anyhow::Result<String>> + Send + 'static,
     {
@@ -751,6 +774,13 @@ impl App {
             (Job::SoloistKey, Ok(_)) => {
                 self.say(Kind::Ok, "Saved the API key");
                 self.restart_soloist();
+            }
+            (Job::Programs, Ok(list)) => {
+                self.say(Kind::Ok, format!("Installed {list}"));
+                if let Some(g) = &mut self.guide {
+                    g.missing = crate::setup::missing_programs();
+                }
+                self.start_mpv();
             }
             (Job::ListenBrainz, Ok(name)) => {
                 self.say(Kind::Ok, format!("Sending your listens to ListenBrainz as {name}"));

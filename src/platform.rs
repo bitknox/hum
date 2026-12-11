@@ -360,10 +360,66 @@ pub fn copy(text: &str) -> Result<()> {
     Ok(())
 }
 
+/// The text on the clipboard, read with the system's own means. None without a clipboard (over
+/// SSH, or a Linux box with no clipboard tool) or when it holds no text.
+pub fn paste() -> Option<String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+        use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+        const CF_UNICODETEXT: u32 = 13;
+        // SAFETY: the clipboard is opened and closed here, and the text is copied out while the
+        // memory is locked.
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return None;
+            }
+            let handle = GetClipboardData(CF_UNICODETEXT);
+            let mut text = None;
+            if !handle.is_null() {
+                let p = GlobalLock(handle) as *const u16;
+                if !p.is_null() {
+                    let mut n = 0;
+                    while *p.add(n) != 0 {
+                        n += 1;
+                    }
+                    text = Some(String::from_utf16_lossy(std::slice::from_raw_parts(p, n)));
+                    GlobalUnlock(handle);
+                }
+            }
+            CloseClipboard();
+            text
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        #[cfg(target_os = "macos")]
+        let tools: &[&[&str]] = &[&["pbpaste"]];
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let tools: &[&[&str]] = if std::env::var_os("SSH_CONNECTION").is_some() {
+            &[]
+        } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            &[&["wl-paste", "--no-newline"]]
+        } else {
+            &[&["xclip", "-selection", "clipboard", "-o"], &["xsel", "--clipboard", "--output"]]
+        };
+        tools.iter().find_map(|tool| {
+            let out = quiet(std::process::Command::new(tool[0]).args(&tool[1..])).output().ok()?;
+            out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        })
+    }
+}
+
 // ------------------------------------------------------------- terminal --
 
 /// Read a line from the terminal without showing it.
 pub fn read_secret(prompt: &str) -> Result<String> {
+    read_secret_or(prompt, || None)
+}
+
+/// Read a line from the terminal without showing it, or take what `found` comes up with first.
+/// `found` is asked about twice a second while nothing is typed.
+pub fn read_secret_or(prompt: &str, mut found: impl FnMut() -> Option<String>) -> Result<String> {
     use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
     use ratatui::crossterm::terminal;
     use std::io::{BufRead, IsTerminal, Write};
@@ -379,6 +435,18 @@ pub fn read_secret(prompt: &str) -> Result<String> {
     terminal::enable_raw_mode()?;
     let mut s = String::new();
     let r = loop {
+        match event::poll(Duration::from_millis(500)) {
+            Ok(false) if s.is_empty() => {
+                if let Some(text) = found() {
+                    s = text;
+                    break Ok(());
+                }
+                continue;
+            }
+            Ok(false) => continue,
+            Ok(true) => {}
+            Err(e) => break Err(e.into()),
+        }
         match event::read() {
             Ok(Event::Key(k)) if k.kind != KeyEventKind::Release => match k.code {
                 KeyCode::Enter => break Ok(()),

@@ -77,6 +77,18 @@ fn slug(s: &str) -> String {
     s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
+/// The setup screen with made-up progress: `done` has a bit for each finished step, and Deno is
+/// missing until the programs step is done.
+fn demo_guide(app: &mut App, done: u16) {
+    app.open_guide();
+    if let Some(g) = &mut app.guide {
+        g.demo = Some(done);
+        g.missing = if done & 0b10 == 0 { vec!["deno"] } else { vec![] };
+        g.sel = 0;
+    }
+    app.guide_tick();
+}
+
 /// The song menu's playlist picker over the open menu, or typing a new playlist's name.
 fn demo_picker(app: &mut App, naming: Option<&str>) {
     let list = |title: &str| Collection {
@@ -478,6 +490,26 @@ pub fn run(dir: &Path) -> Result<()> {
     app.sync_queue_page();
     app.demo_open(PageKey::Queue, 3);
     shot("spotify-queue-120x30", &mut app, 120, 30)?;
+
+    // The setup screen: from nothing, at the key, and done.
+    let mut app = base_app()?;
+    app.soloist_state = crate::player::SoloistState::NotInstalled;
+    app.settings.jobs.insert(crate::settings::Job::SoloistInstall);
+    demo_guide(&mut app, 0);
+    shot("setup-120x30", &mut app, 120, 30)?;
+    shot("setup-80x24", &mut app, 80, 24)?;
+    app.settings.jobs.clear();
+    app.soloist_state = crate::player::SoloistState::NeedsKey;
+    demo_guide(&mut app, 0b0011_0111);
+    app.settings.edit = Some((crate::settings::Item::ApiKey, "x".repeat(24)));
+    shot("setup-key-120x30", &mut app, 120, 30)?;
+    app.settings.edit = None;
+    app.soloist_state = crate::player::SoloistState::NeedsPairing;
+    demo_guide(&mut app, 0b0111_1111);
+    shot("setup-pair-120x30", &mut app, 120, 30)?;
+    app.soloist_state = crate::player::SoloistState::Ready;
+    demo_guide(&mut app, 0b1111_1111);
+    shot("setup-done-120x30", &mut app, 120, 30)?;
 
     // The song menu on a song, and the artist page it leads to.
     let mut app = base_app()?;
@@ -1217,6 +1249,46 @@ mod tests {
         render(&mut app, 120, 30).unwrap();
         assert!(app.art_hidden.is_none());
         assert!(app.cover_to_resend(area).is_none());
+    }
+
+    #[test]
+    fn the_setup_screen_leads_to_the_next_step_and_keeps_its_keys() {
+        use crate::guide::{STEPS, Step};
+        let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = _rt.enter();
+        let mut app = base_app().unwrap();
+        let sel = |app: &App| STEPS[app.guide.as_ref().unwrap().sel];
+        demo_guide(&mut app, 0);
+        assert_eq!(sel(&app), Step::Programs);
+        // A key that does something in the library does nothing here.
+        press(&mut app, KeyCode::Char('v'));
+        assert!(!app.full);
+
+        // Finishing a step moves on to the next one left.
+        app.guide.as_mut().unwrap().demo = Some(0b0000_0111);
+        app.guide_tick();
+        assert_eq!(sel(&app), Step::SpotifyAccount);
+        // A move by hand stays until something changes.
+        press(&mut app, KeyCode::Up);
+        app.guide_tick();
+        assert_eq!(sel(&app), Step::UseSpotify);
+
+        // With Spotify off, YouTube Music alone is everything.
+        assert!(!app.setup_done());
+        app.cfg.spotify.enabled = false;
+        assert!(app.setup_done());
+        app.cfg.spotify.enabled = true;
+
+        press(&mut app, KeyCode::Esc);
+        assert!(app.guide.is_none());
+        assert!(app.status.as_ref().unwrap().text.contains("Settings"));
+
+        // Done, enter goes to Home.
+        demo_guide(&mut app, 0xff);
+        app.demo_open(PageKey::Queue, 0);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.guide.is_none());
+        assert_eq!(app.current_key(), &PageKey::Home);
     }
 
     #[test]

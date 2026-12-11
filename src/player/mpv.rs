@@ -68,7 +68,7 @@ impl Mpv {
             // -append takes one key=value, so commas in the path can't split it.
             cmd.arg(format!("--ytdl-raw-options-append=cookies={}", cookies.display()));
         }
-        let extra: Vec<String> = cfg
+        let mut extra: Vec<String> = cfg
             .youtube
             .ytdl_options
             .iter()
@@ -77,6 +77,10 @@ impl Mpv {
             .filter(|p| !p.is_empty())
             .map(String::from)
             .collect();
+        // yt-dlp uses only Deno by itself; Node or Bun does as well when that's what's here.
+        if !extra.iter().any(|p| p.starts_with("js-runtimes")) {
+            extra.extend(crate::setup::js_runtime_option());
+        }
         for pair in &extra {
             cmd.arg(format!("--ytdl-raw-options-append={pair}"));
         }

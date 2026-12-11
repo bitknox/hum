@@ -54,19 +54,29 @@ Without Homebrew or Scoop, this script downloads the latest release, checks it a
 curl -fsSL https://humtui.dev/install.sh | sh
 ```
 
-Then install mpv, yt-dlp and Deno with your package manager. Distribution packages of yt-dlp often
-lag behind YouTube's changes; the release on
-[yt-dlp's page](https://github.com/yt-dlp/yt-dlp#installation) keeps up. To build from source:
-`cargo install --git https://github.com/bitknox/hum`.
+To build from source: `cargo install --git https://github.com/bitknox/hum`.
 
-Sign in, here or under Settings in hum:
+Then start `hum`. The first time, it opens a setup screen that takes you through the rest one step
+at a time. `hum setup` does the same in the terminal, and the setup is under Settings later. It:
+
+- installs mpv, yt-dlp and Deno for YouTube Music, with Homebrew, Scoop or pacman when you have
+  one. Otherwise it shows what's missing. yt-dlp needs Deno to run YouTube Music's scripts; Node
+  or Bun does instead when one is installed already. Distribution packages of yt-dlp often lag behind YouTube
+  Music's changes; the release on [yt-dlp's page](https://github.com/yt-dlp/yt-dlp#installation)
+  keeps up.
+- signs you in to YouTube Music and Spotify.
+- opens [Spotify's page for Soloist's API key](https://developer.spotify.com/dashboard/soloist).
+  Spotify asks each listener to make their own, and it needs Premium. Copy the key and hum takes
+  it from the clipboard, or paste it.
+- pairs Soloist, Spotify's player, with your account: pick "hum" in Spotify's devices menu once.
+
+Each step works on its own too:
 
 ```sh
 hum login youtube    # a window to sign in to YouTube Music, closed once you're in
 hum login spotify    # approve hum at spotify.com/pair with the code it shows
-hum login soloist    # Soloist's API key, typed without showing it
+hum login soloist    # Soloist's API key, typed or pasted without showing it
 hum doctor           # says what's missing
-hum
 ```
 
 The YouTube Music window needs Chrome, Edge, Brave or Chromium. With another browser, copy its
