@@ -253,10 +253,24 @@ impl YouTube {
 
     /// Browse a page and follow its continuations, collecting everything.
     async fn browse_all(&self, browse_id: &str, max_pages: usize) -> Result<Vec<Value>> {
+        self.browse_pages(browse_id, max_pages, find_continuation).await
+    }
+
+    /// A page made of sections, such as Home, with the sections that load as you scroll.
+    async fn browse_sections(&self, browse_id: &str, max_pages: usize) -> Result<Vec<Value>> {
+        self.browse_pages(browse_id, max_pages, next_sections).await
+    }
+
+    async fn browse_pages(
+        &self,
+        browse_id: &str,
+        max_pages: usize,
+        next: fn(&Value) -> Option<Continuation>,
+    ) -> Result<Vec<Value>> {
         let mut pages = vec![self.post("browse", json!({ "browseId": browse_id }), &[]).await?];
         let mut seen = std::collections::HashSet::new();
         for _ in 1..max_pages {
-            let Some(cont) = find_continuation(pages.last().unwrap()) else { break };
+            let Some(cont) = next(pages.last().unwrap()) else { break };
             if !seen.insert(cont.token().to_string()) {
                 break;
             }
@@ -535,13 +549,14 @@ impl YouTube {
     /// under the titles of the Home shelves they're on.
     pub async fn made_for_you(&self) -> Result<Vec<(String, Vec<Collection>)>> {
         err_if_signed_out(self)?;
-        let pages = self.browse_all("FEmusic_home", 4).await?;
-        let mut out: Vec<(String, Vec<Collection>)> = Vec::new();
+        let pages = self.browse_sections("FEmusic_home", 8).await?;
+        let mut shelves = Vec::new();
         for page in &pages {
-            let contents = page.get("contents").or(page.get("continuationContents")).unwrap_or(&Value::Null);
-            out.extend(mixes_of(&shelves_of(&json!({ "contents": contents }))));
+            // A later page carries the first page's frame under "contents"; its shelves are here.
+            let contents = page.get("continuationContents").or(page.get("contents")).unwrap_or(&Value::Null);
+            shelves.extend(shelves_of(&json!({ "contents": contents })));
         }
-        Ok(out)
+        Ok(mixes_of(&shelves))
     }
 
     pub async fn liked_songs(&self) -> Result<Vec<Track>> {
@@ -736,6 +751,20 @@ fn find_continuation(v: &Value) -> Option<Continuation> {
         Value::Array(a) => a.iter().find_map(find_continuation),
         _ => None,
     }
+}
+
+/// The link to a section list's next sections, which `find_continuation` leaves alone.
+fn next_sections(v: &Value) -> Option<Continuation> {
+    let mut lists = Vec::new();
+    walk(v, "sectionListRenderer", &mut lists);
+    walk(v, "sectionListContinuation", &mut lists);
+    lists.into_iter().find_map(|l| {
+        let c = l.pointer("/continuations/0")?;
+        if let Some(t) = c.pointer("/nextContinuationData/continuation").and_then(Value::as_str) {
+            return Some(Continuation::Legacy(t.to_string()));
+        }
+        c.pointer("/continuationCommand/token").and_then(Value::as_str).map(|t| Continuation::Command(t.to_string()))
+    })
 }
 
 /// The follow button in an artist page's header. The page shows other artists' buttons too, and
@@ -1039,16 +1068,25 @@ fn shelves_of(v: &Value) -> Vec<(String, Vec<Row>)> {
     out
 }
 
-/// The account's own mixes on Home's shelves. Their playlists start RDTMAK; the RDCLAK ones are
-/// YouTube Music's picks for everyone.
+/// Playlists made for the account alone: mixes start RDTMAK, and recaps RDRP, LRYR or LRSR. The
+/// RDCLAK ones are YouTube Music's picks for everyone.
+const OWN_MIXES: [&str; 4] = ["RDTMAK", "RDRP", "LRYR", "LRSR"];
+
+/// The account's own mixes on Home's shelves, each once, under the first shelf it's on.
 fn mixes_of(shelves: &[(String, Vec<Row>)]) -> Vec<(String, Vec<Collection>)> {
+    let mut seen = std::collections::HashSet::new();
     shelves
         .iter()
         .filter_map(|(title, rows)| {
             let mixes: Vec<Collection> = rows
                 .iter()
                 .filter_map(|r| match r {
-                    Row::Collection(c) if c.id.trim_start_matches("VL").starts_with("RDTMAK") => Some(c.clone()),
+                    Row::Collection(c)
+                        if OWN_MIXES.iter().any(|p| c.id.trim_start_matches("VL").starts_with(p))
+                            && seen.insert(c.id.clone()) =>
+                    {
+                        Some(c.clone())
+                    }
                     _ => None,
                 })
                 .collect();
@@ -1226,13 +1264,34 @@ mod tests {
             })
         };
         let shelves = vec![
-            ("Fresh finds".to_string(), vec![list("VLRDTMAK5uy_discover"), list("VLLM"), list("VLRDCLAK5uy_jrock")]),
+            ("New releases".to_string(), vec![list("VLRDTMAK5uy_new")]),
+            (
+                "Fresh finds".to_string(),
+                vec![list("VLRDTMAK5uy_discover"), list("VLRDTMAK5uy_new"), list("VLLM"), list("VLRDCLAK5uy_jrock")],
+            ),
             ("Listen together".to_string(), vec![list("VLRDCLAK5uy_station")]),
+            ("Recaps".to_string(), vec![list("VLLRYR2026"), list("VLRDRPautumn")]),
         ];
         let mixes = mixes_of(&shelves);
-        assert_eq!(mixes.len(), 1);
-        assert_eq!(mixes[0].0, "Fresh finds");
-        assert_eq!(mixes[0].1.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["VLRDTMAK5uy_discover"]);
+        let ids = |i: usize| mixes[i].1.iter().map(|c| c.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(mixes.iter().map(|m| m.0.as_str()).collect::<Vec<_>>(), ["New releases", "Fresh finds", "Recaps"]);
+        // A mix on two shelves shows once.
+        assert_eq!(ids(1), ["VLRDTMAK5uy_discover"]);
+        assert_eq!(ids(2), ["VLLRYR2026", "VLRDRPautumn"]);
+    }
+
+    #[test]
+    fn home_goes_on_to_the_sections_that_load_as_you_scroll() {
+        let first = json!({ "contents": { "singleColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": {
+            "content": { "sectionListRenderer": { "contents": [],
+                "continuations": [{ "nextContinuationData": { "continuation": "two" } }] } } } }] } } });
+        assert_eq!(next_sections(&first).map(|c| c.token().to_string()).as_deref(), Some("two"));
+        // A list's own link to more of itself isn't the way to the next sections.
+        assert!(find_continuation(&first).is_none());
+        let later = json!({ "continuationContents": { "sectionListContinuation": { "contents": [],
+            "continuations": [{ "nextContinuationData": { "continuation": "three" } }] } } });
+        assert_eq!(next_sections(&later).map(|c| c.token().to_string()).as_deref(), Some("three"));
+        assert!(next_sections(&json!({ "contents": {} })).is_none());
     }
 
     #[test]
