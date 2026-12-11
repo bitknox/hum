@@ -85,6 +85,8 @@ fn demo_guide(app: &mut App, done: u16) {
         g.demo = Some(done);
         g.missing = if done & 0b10 == 0 { vec!["deno"] } else { vec![] };
         g.sel = 0;
+        // Forget this machine's own progress, so the made-up one moves the selection.
+        g.forget_progress();
     }
     app.guide_tick();
 }

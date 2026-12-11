@@ -83,6 +83,13 @@ impl Drop for Guide {
     }
 }
 
+impl Guide {
+    /// Forget which steps were done, so the next tick selects the first step left.
+    pub fn forget_progress(&mut self) {
+        self.done = None;
+    }
+}
+
 impl App {
     /// Nothing is signed in, so hum can't play anything yet.
     pub fn needs_setup(&self) -> bool {
