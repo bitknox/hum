@@ -100,7 +100,7 @@ jobs:
           IFS=';'
           none "no beta is ready (${reasons[*]})."
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.pick.outputs.tag != ''
 
       # The formula and the manifest, from the .sha256 files on the release.
