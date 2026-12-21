@@ -42,7 +42,7 @@ toml_edit = "0.25.21"
 unicode-width = "0.2"
 url = "2.5.9"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
